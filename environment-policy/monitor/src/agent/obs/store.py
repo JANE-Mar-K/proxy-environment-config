@@ -1,0 +1,312 @@
+"""观测数据存储（SQLite，标准库）。
+
+分两条流，互不混淆：
+  external_samples —— 外部视角：从互联网看我们是谁（出口 IP / DNS 解析器归属）
+  internal_samples —— 内部观测：从本机看自己（客户端状态 / TUN / 吞吐 / 连接）
+另有 verdicts（判定结果）、events（告警）、actions（变更留痕）、overrides（人工覆盖）。
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from ..config import DB_FILE, _ensure_dirs
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS external_samples (
+  ts          REAL PRIMARY KEY,
+  ip          TEXT,
+  country     TEXT,
+  cc          TEXT,
+  city        TEXT,
+  isp         TEXT,
+  asn         TEXT,
+  latency_ms  INTEGER,
+  probe_ok    INTEGER,
+  probe_error TEXT,
+  dns_ip      TEXT,
+  dns_country TEXT,
+  dns_cc      TEXT,
+  dns_isp     TEXT,
+  consistent  INTEGER
+);
+CREATE TABLE IF NOT EXISTS internal_samples (
+  ts           REAL PRIMARY KEY,
+  client       TEXT,
+  client_ok    INTEGER,
+  mode         TEXT,
+  tun          INTEGER,
+  group_name   TEXT,
+  node         TEXT,
+  nodes        INTEGER,
+  rules        INTEGER,
+  conns        INTEGER,
+  up_bps       INTEGER,
+  down_bps     INTEGER,
+  up_total     INTEGER,
+  down_total   INTEGER,
+  tun_adapters TEXT,
+  route_if     TEXT,
+  dns_servers  TEXT,
+  ipv6_global  INTEGER
+);
+CREATE TABLE IF NOT EXISTS verdicts (
+  ts     REAL,
+  level  TEXT,
+  code   TEXT,
+  msg    TEXT,
+  detail TEXT
+);
+CREATE TABLE IF NOT EXISTS events (
+  ts       REAL,
+  level    TEXT,
+  code     TEXT,
+  msg      TEXT,
+  notified INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS actions (
+  ts       REAL,
+  actor    TEXT,
+  action   TEXT,
+  target   TEXT,
+  before   TEXT,
+  after    TEXT,
+  approved INTEGER
+);
+CREATE TABLE IF NOT EXISTS overrides (
+  key    TEXT PRIMARY KEY,
+  value  TEXT,
+  note   TEXT,
+  set_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_ext_ts ON external_samples(ts);
+CREATE INDEX IF NOT EXISTS idx_int_ts ON internal_samples(ts);
+CREATE INDEX IF NOT EXISTS idx_evt_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS idx_vd_ts  ON verdicts(ts);
+"""
+
+
+class Store:
+    def __init__(self, path: Path | str | None = None):
+        _ensure_dirs()
+        self.path = Path(path) if path else DB_FILE
+        self._lock = threading.Lock()
+        self._local = threading.local()
+        self.init()
+
+    def _conn(self) -> sqlite3.Connection:
+        c = getattr(self._local, "conn", None)
+        if c is None:
+            # isolation_level=None → 自动提交，PRAGMA（如 wal_checkpoint）才能正常执行
+            c = sqlite3.connect(str(self.path), timeout=10, check_same_thread=False,
+                                isolation_level=None)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA synchronous=NORMAL")
+            self._local.conn = c
+        return c
+
+    def init(self):
+        with self._lock:
+            c = self._conn()
+            c.executescript(_SCHEMA)
+            self._migrate(c)
+            c.commit()
+
+    def _migrate(self, c: sqlite3.Connection):
+        """给老库补新增字段（SQLite 的 ALTER 只能加列，正好够用）。"""
+        want = {
+            "external_samples": {"web_ok": "INTEGER", "web_ms": "INTEGER",
+                                 "web_status": "INTEGER"},
+            "internal_samples": {"direct_conns": "INTEGER", "proxy_conns": "INTEGER"},
+        }
+        for table, cols in want.items():
+            try:
+                have = {r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+            except Exception:
+                continue
+            for name, typ in cols.items():
+                if name not in have:
+                    try:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+                    except Exception:
+                        pass
+
+    # ---------------------------------------------------------- 写入
+    def add_external(self, d: dict):
+        cols = ("ip country cc city isp asn latency_ms probe_ok probe_error "
+                "dns_ip dns_country dns_cc dns_isp consistent "
+                "web_ok web_ms web_status").split()
+        row = [d.get(c) for c in cols]
+        with self._lock:
+            c = self._conn()
+            c.execute(
+                f"INSERT OR REPLACE INTO external_samples (ts,{','.join(cols)}) "
+                f"VALUES (?{',?' * len(cols)})",
+                [d.get("ts", time.time())] + row,
+            )
+            c.commit()
+
+    def add_internal(self, d: dict):
+        cols = ("client client_ok mode tun group_name node nodes rules conns "
+                "up_bps down_bps up_total down_total tun_adapters route_if "
+                "dns_servers ipv6_global direct_conns proxy_conns").split()
+        row = [d.get(c) for c in cols]
+        with self._lock:
+            c = self._conn()
+            c.execute(
+                f"INSERT OR REPLACE INTO internal_samples (ts,{','.join(cols)}) "
+                f"VALUES (?{',?' * len(cols)})",
+                [d.get("ts", time.time())] + row,
+            )
+            c.commit()
+
+    def add_verdict(self, level: str, code: str, msg: str, detail: str = ""):
+        with self._lock:
+            c = self._conn()
+            c.execute("INSERT INTO verdicts (ts,level,code,msg,detail) VALUES (?,?,?,?,?)",
+                      (time.time(), level, code, msg, detail))
+            c.commit()
+
+    def add_event(self, level: str, code: str, msg: str):
+        with self._lock:
+            c = self._conn()
+            c.execute("INSERT INTO events (ts,level,code,msg) VALUES (?,?,?,?)",
+                      (time.time(), level, code, msg))
+            c.commit()
+
+    def add_action(self, actor: str, action: str, target: str = "",
+                   before: str = "", after: str = "", approved: int = 0):
+        with self._lock:
+            c = self._conn()
+            c.execute("INSERT INTO actions (ts,actor,action,target,before,after,approved) "
+                      "VALUES (?,?,?,?,?,?,?)",
+                      (time.time(), actor, action, target, before, after, approved))
+            c.commit()
+
+    # ---------------------------------------------------------- 读取
+    def latest_external(self) -> dict | None:
+        c = self._conn()
+        r = c.execute("SELECT * FROM external_samples ORDER BY ts DESC LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+    def latest_internal(self) -> dict | None:
+        c = self._conn()
+        r = c.execute("SELECT * FROM internal_samples ORDER BY ts DESC LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+    def latest_verdict(self) -> dict | None:
+        c = self._conn()
+        r = c.execute("SELECT * FROM verdicts ORDER BY ts DESC LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+    def recent(self, table: str, seconds: float = 300, limit: int = 5000) -> list[dict]:
+        if table not in ("external_samples", "internal_samples", "verdicts", "events"):
+            return []
+        c = self._conn()
+        rows = c.execute(
+            f"SELECT * FROM {table} WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
+            (time.time() - seconds, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def latency_history(self, n: int = 12) -> list[int]:
+        c = self._conn()
+        rows = c.execute(
+            "SELECT latency_ms FROM external_samples WHERE latency_ms IS NOT NULL "
+            "ORDER BY ts DESC LIMIT ?", (n,),
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def count(self, table: str) -> int:
+        try:
+            return self._conn().execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        except Exception:
+            return 0
+
+    # ---------------------------------------------------------- 维护
+    def prune(self, keep_days: int = 7) -> dict:
+        cut = time.time() - keep_days * 86400
+        removed = {}
+        with self._lock:
+            c = self._conn()
+            for t in ("external_samples", "internal_samples", "verdicts"):
+                try:
+                    n = c.execute(f"SELECT COUNT(*) FROM {t} WHERE ts < ?", (cut,)).fetchone()[0]
+                    c.execute(f"DELETE FROM {t} WHERE ts < ?", (cut,))
+                    removed[t] = n
+                except Exception:
+                    pass
+            c.commit()
+        return removed
+
+    def checkpoint(self):
+        try:
+            c = self._conn()
+            c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
+
+    def vacuum(self):
+        try:
+            with self._lock:
+                c = self._conn()
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                c.execute("VACUUM")
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
+
+    def file_sizes(self) -> dict:
+        out = {}
+        for suffix, label in (("", "main"), ("-wal", "wal"), ("-shm", "shm")):
+            p = Path(str(self.path) + suffix)
+            out[label] = p.stat().st_size if p.exists() else 0
+        out["total"] = sum(out.values())
+        return out
+
+    def stats(self) -> dict:
+        tables = ("external_samples", "internal_samples", "verdicts", "events",
+                  "actions", "overrides")
+        counts = {}
+        spans = {}
+        for t in tables:
+            try:
+                counts[t] = self._conn().execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            except Exception:
+                counts[t] = 0
+            try:
+                r = self._conn().execute(f"SELECT MIN(ts), MAX(ts) FROM {t}").fetchone()
+                if r and r[0]:
+                    spans[t] = (r[1] - r[0]) / 3600.0
+            except Exception:
+                pass
+        return {"counts": counts, "spans_h": spans, "sizes": self.file_sizes(),
+                "path": str(self.path)}
+
+    def prune_verdict_dupes(self) -> int:
+        """清理历史遗留的重复判定行。
+
+        早期版本每秒写一条判定，一天就是 8 万多条同样的结论。
+        这里只保留「状态发生变化」的那些行。
+        """
+        try:
+            with self._lock:
+                c = self._conn()
+                before = c.execute("SELECT COUNT(*) FROM verdicts").fetchone()[0]
+                c.execute("""
+                    DELETE FROM verdicts WHERE rowid IN (
+                      SELECT rowid FROM (
+                        SELECT rowid, level, code,
+                               LAG(level) OVER (ORDER BY ts) AS pl,
+                               LAG(code)  OVER (ORDER BY ts) AS pc
+                        FROM verdicts
+                      )
+                      WHERE level = pl AND code = pc
+                    )""")
+                after = c.execute("SELECT COUNT(*) FROM verdicts").fetchone()[0]
+                return before - after
+        except Exception:
+            return 0

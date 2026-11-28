@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!cli.mjs
+!routing.js
+!whitelist.txt
+!stock.mjs
+!prepare-stock.mjs
+!render-stock.mjs
+!chrome-bridge.py
+!chrome-policy.py
+!host-setup.py
+!local-panel.py
+!panel.html
+!verge-panel-entry.mjs
+!README.md

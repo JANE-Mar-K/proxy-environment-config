@@ -1,0 +1,8 @@
+default = "local-qwen3"
+
+[providers.local]
+base_url = "http://127.0.0.1:11434/v1"
+
+[models.local-qwen3]
+provider = "local"
+model = "qwen3:8b"
