@@ -5,28 +5,74 @@ import tkinter as tk
 from tkinter import font as tkfont, ttk
 
 
-BG = "#121a28"
-SURFACE = "#1c293b"
-BORDER = "#30445f"
-TEXT = "#e8eff9"
-MUTED = "#a8b8cc"
-ACCENT = "#8bd6e7"
-HOVER = "#2e465f"
+BG = "#000000"
+SURFACE = "#151515"
+BORDER = "#383838"
+TEXT = "#f0f0f0"
+MUTED = "#b5b5b5"
+ACCENT = "#dedede"
+HOVER = "#2a2a2a"
+
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+USER = ctypes.WinDLL("user32", use_last_error=True)
+USER.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+USER.GetWindowRect.restype = wintypes.BOOL
+USER.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                              ctypes.c_int, ctypes.c_int, wintypes.UINT)
+USER.SetWindowPos.restype = wintypes.BOOL
+USER.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+USER.GetAncestor.restype = wintypes.HWND
+
+
+class MonitorInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+
+def monitor_bounds(x, y):
+    USER.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+    USER.MonitorFromPoint.restype = wintypes.HMONITOR
+    USER.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
+    info = MonitorInfo()
+    info.size = ctypes.sizeof(info)
+    monitor = USER.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)
+    if USER.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return info.work.left, info.work.top, info.work.right, info.work.bottom
+    return 0, 0, USER.GetSystemMetrics(0), USER.GetSystemMetrics(1)
 
 
 def window_handle(window):
-    ancestor = ctypes.windll.user32.GetAncestor
-    ancestor.argtypes = (wintypes.HWND, wintypes.UINT)
-    ancestor.restype = wintypes.HWND
     handle = window.winfo_id()
-    return ancestor(handle, 2) or handle
+    return USER.GetAncestor(handle, 2) or handle
+
+
+def window_rect(window):
+    bounds = wintypes.RECT()
+    if not USER.GetWindowRect(window_handle(window), ctypes.byref(bounds)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return bounds.left, bounds.top, bounds.right, bounds.bottom
+
+
+def place_window(window, x, y, *, topmost=False):
+    after = wintypes.HWND(-1) if topmost else None
+    flags = SWP_NOSIZE | SWP_NOACTIVATE
+    if not topmost:
+        flags |= SWP_NOZORDER
+    if not USER.SetWindowPos(window_handle(window), after, x, y, 0, 0, flags):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def clamp_window(x, y, width, height, bounds):
+    left, top, right, bottom = bounds
+    return max(left, min(x, right - width)), max(top, min(y, bottom - height))
 
 
 def round_window(window, radius=18):
     hwnd = window_handle(window)
-    bounds = wintypes.RECT()
-    ctypes.windll.user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(bounds))
-    size = (bounds.right - bounds.left + 1, bounds.bottom - bounds.top + 1, radius)
+    left, top, right, bottom = window_rect(window)
+    size = (right - left + 1, bottom - top + 1, radius)
     if getattr(window, "_rounded_size", None) == size or min(size[:2]) < 2:
         return
     create = ctypes.windll.gdi32.CreateRoundRectRgn
@@ -48,32 +94,87 @@ def configure_theme(window):
         style.theme_use("clam")
     style.configure("TFrame", background=BG)
     style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
+    style.configure("Form.TLabel", foreground=MUTED, font=("Segoe UI", 9, "bold"))
     style.configure("TCheckbutton", background=BG, foreground=TEXT, indicatormargin=6)
     style.map("TCheckbutton", background=[("active", SURFACE)], foreground=[("disabled", MUTED)])
     for name in ("TEntry", "TCombobox"):
         style.configure(name, fieldbackground=SURFACE, background=SURFACE,
-                        foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER, padding=5)
+                        foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER,
+                        lightcolor=BORDER, darkcolor=BORDER, arrowcolor=TEXT, padding=(8, 5))
         style.map(name, fieldbackground=[("readonly", SURFACE)], foreground=[("readonly", TEXT)])
     style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT,
                     rowheight=29, borderwidth=0, font=("Segoe UI", 10))
     style.configure("Treeview.Heading", background=BG, foreground=MUTED, borderwidth=0,
-                    font=("Segoe UI", 9, "bold"))
+                    lightcolor=BG, darkcolor=BG, font=("Segoe UI", 9, "bold"))
     style.map("Treeview", background=[("selected", HOVER)], foreground=[("selected", TEXT)])
     style.configure("Vertical.TScrollbar", background=SURFACE, troughcolor=BG, bordercolor=BG, arrowcolor=MUTED)
 
 
 def dialog(parent, title):
     window = tk.Toplevel(parent)
+    window.withdraw()
     window.title(title)
-    window.configure(bg=BG)
+    window.overrideredirect(True)
+    window.configure(bg=BORDER)
     window.attributes("-topmost", True)
     window.attributes("-alpha", 0.96)
-    value = ctypes.c_int(2)
-    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-        wintypes.HWND(window_handle(window)), 33, ctypes.byref(value), ctypes.sizeof(value),
-    )
-    window.bind("<Configure>", lambda event: round_window(window, 14) if event.widget == window else None)
-    return window
+
+    shell = tk.Frame(window, bg=BG)
+    shell.pack(fill="both", expand=True, padx=1, pady=1)
+    header = tk.Frame(shell, bg=BG, cursor="fleur")
+    header.pack(fill="x", padx=18, pady=(12, 9))
+    heading = tk.Label(header, text=title, bg=BG, fg=TEXT, font=("Segoe UI", 13, "bold"),
+                       cursor="fleur")
+    heading.pack(side="left")
+    Pill(header, "关闭", window.destroy).pack(side="right")
+    tk.Frame(shell, bg=BORDER, height=1).pack(fill="x", padx=18)
+    body = ttk.Frame(shell, padding=(18, 12, 18, 17))
+    body.pack(fill="both", expand=True)
+    anchor = None
+
+    def press(event):
+        nonlocal anchor
+        x, y, _, _ = window_rect(window)
+        anchor = (event.x_root - x, event.y_root - y)
+
+    def move(event):
+        if anchor is not None:
+            place_window(window, event.x_root - anchor[0], event.y_root - anchor[1])
+
+    def finish(event):
+        nonlocal anchor
+        if anchor is None:
+            return
+        x, y, right, bottom = window_rect(window)
+        place_window(window, *clamp_window(
+            x, y, right - x, bottom - y, monitor_bounds(event.x_root, event.y_root),
+        ))
+        anchor = None
+
+    for handle in (header, heading):
+        handle.bind("<ButtonPress-1>", press)
+        handle.bind("<B1-Motion>", move)
+        handle.bind("<ButtonRelease-1>", finish)
+
+    def show():
+        if not window.winfo_exists():
+            return
+        window.update_idletasks()
+        width, height = window.winfo_reqwidth(), window.winfo_reqheight()
+        owner_left, owner_top, owner_right, owner_bottom = window_rect(parent.winfo_toplevel())
+        x, y = (owner_left + owner_right - width) // 2, (owner_top + owner_bottom - height) // 2
+        bounds = monitor_bounds((owner_left + owner_right) // 2, (owner_top + owner_bottom) // 2)
+        window.geometry(f"{width}x{height}")
+        window.deiconify()
+        window.update_idletasks()
+        place_window(window, *clamp_window(x, y, width, height, bounds), topmost=True)
+        round_window(window, 16)
+        window.focus_force()
+
+    window.bind("<Configure>", lambda event: round_window(window, 16) if event.widget == window else None)
+    window.bind("<Escape>", lambda _event: window.destroy())
+    window.after(0, show)
+    return window, body
 
 
 def rounded_surface(canvas, width, height, radius, color, edge, **options):
@@ -91,15 +192,15 @@ class Card(tk.Canvas):
         self.content = tk.Frame(self, bg=SURFACE)
         self.surface = self.create_window(inset, inset, anchor="nw", window=self.content)
         self.bind("<Configure>", self._draw)
-        self.content.bind("<Configure>", self._size)
-
-    def _size(self, _event):
-        self.configure(height=self.content.winfo_reqheight() + 2 * self.inset)
+    def fit(self, content_height):
+        self.configure(height=content_height + 2 * self.inset)
+        self.itemconfigure(self.surface, height=content_height)
 
     def _draw(self, event):
         self.delete("background")
         self.itemconfigure(self.surface, width=max(1, event.width - 2 * self.inset))
-        shape = rounded_surface(self, event.width - 1, event.height - 1, 15, SURFACE, BORDER, tags="background")
+        radius = min(14, event.width // 2, event.height // 2)
+        shape = rounded_surface(self, event.width - 1, event.height - 1, radius, SURFACE, BORDER, tags="background")
         self.tag_lower(shape)
 
 

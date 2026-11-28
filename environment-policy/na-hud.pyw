@@ -11,4 +11,4 @@ from agent.hud import launch
 from agent.obs.sampler import Sampler
 
 sampler = Sampler(load_settings())
-launch(sampler, sampler.store, alpha=0.92)
+launch(sampler, sampler.store, alpha=0.92, detailed=True)

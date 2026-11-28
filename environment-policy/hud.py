@@ -8,12 +8,15 @@ import tkinter as tk
 from tkinter import font as tkfont
 
 from .hud_environment import EnvironmentPane
-from .hud_style import ACCENT, BG, BORDER, HOVER, MUTED, SURFACE, TEXT, configure_theme, round_window, window_handle
+from .hud_style import (
+    ACCENT, BG, BORDER, HOVER, MUTED, TEXT, clamp_window, configure_theme, monitor_bounds,
+    place_window, round_window, window_handle, window_rect,
+)
 from .obs.rules import short_label
 from .obs.sampler import fmt_bps
 
 FG = TEXT
-DIM = "#8799b0"
+DIM = "#a1a1a1"
 KEY = MUTED
 SEP = BORDER
 MENU_BG = BG
@@ -44,17 +47,11 @@ TAB_LENGTH = 78
 HIT_MARGIN = 5          # 悬停判定的外扩像素
 COLLAPSE_DELAY = 0.65
 POLL_MS = 160
-TOPMOST_EVERY = 5       # 每 N 次轮询重申一次置顶
 
 FS_SMALL = 9
 FS_TIME = 13
 
 # Win32
-SWP_NOSIZE = 0x0001
-SWP_NOMOVE = 0x0002
-SWP_NOZORDER = 0x0004
-SWP_NOACTIVATE = 0x0010
-HWND_TOPMOST = -1
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
@@ -69,24 +66,6 @@ def _pick_font(root) -> str:
         if f in fams:
             return f
     return "Consolas"
-
-
-class MonitorInfo(ctypes.Structure):
-    _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
-                ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
-
-
-def monitor_bounds(x, y):
-    user = ctypes.windll.user32
-    find = user.MonitorFromPoint
-    find.argtypes = (wintypes.POINT, wintypes.DWORD)
-    find.restype = wintypes.HMONITOR
-    info = MonitorInfo()
-    info.size = ctypes.sizeof(info)
-    monitor = find(wintypes.POINT(int(x), int(y)), 2)
-    if user.GetMonitorInfoW(wintypes.HMONITOR(monitor), ctypes.byref(info)):
-        return info.work.left, info.work.top, info.work.right, info.work.bottom
-    return 0, 0, user.GetSystemMetrics(0), user.GetSystemMetrics(1)
 
 
 def _ellipsis(s: str, n: int) -> str:
@@ -196,7 +175,7 @@ class Hud:
         self.body = body
 
         # ---- 表头：时间靠左、判定靠右，各占满整行，避免右侧被裁
-        self.header = tk.Frame(body, bg=BG)
+        self.header = tk.Frame(body, bg=BG, cursor="fleur")
         self.header.pack(fill="x", pady=(0, 5))
 
         self.lbl_time = tk.Label(self.header, text="--:--:--", bg=BG, fg=FG,
@@ -239,27 +218,17 @@ class Hud:
             iv.grid(row=r, column=4, sticky="w", pady=1)
             self.rows.append({"ek": ek, "ev": ev, "ik": ik, "iv": iv, "shown": True})
 
-        self.labels = [self.lbl_time, self.lbl_verdict, self.lbl_h1, self.lbl_h2]
-        for rr in self.rows:
-            self.labels += [rr["ek"], rr["ev"], rr["ik"], rr["iv"]]
-
         self.environment = EnvironmentPane(
-            body, self._resize_environment, bg=BG, fg=FG, muted=KEY,
+            body, self.grid, bg=BG, fg=FG, muted=KEY,
             font=("Segoe UI", FS_SMALL),
         )
-        self._relayout()
-
-    def _resize_environment(self):
-        self._relayout()
-        self._clamp()
-        if not self.collapsed:
-            self._apply(*self._expanded_xy())
 
     def _visible_rows(self) -> int:
         return 8 if self.detailed else 4
 
     def _relayout(self):
         """按当前视图显示/隐藏行，并重算窗口尺寸。"""
+        self.environment.set_detailed(self.detailed)
         n = self._visible_rows()
         for i, rr in enumerate(self.rows):
             show = i < n
@@ -276,7 +245,7 @@ class Hud:
         try:
             self.body.update_idletasks()
             self.grid.update_idletasks()
-            req_w = self.grid.winfo_reqwidth()
+            req_w = max(self.grid.winfo_reqwidth(), self.body.winfo_reqwidth())
             need = self.body.winfo_reqheight()
         except Exception:
             req_w = COL_KEY_W * 2 + COL_VAL_W * 2 + COL_GAP
@@ -291,18 +260,8 @@ class Hud:
         return window_handle(self.root)
 
     def _apply(self, x: int, y: int):
+        place_window(self.root, int(x), int(y))
         self._x, self._y = int(x), int(y)
-        hwnd = self._hwnd()
-        if hwnd:
-            try:
-                ctypes.windll.user32.SetWindowPos(
-                    wintypes.HWND(hwnd), 0, self._x, self._y, 0, 0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
-                return
-            except Exception:
-                pass
-        if x >= 0 and y >= 0:
-            self.root.geometry(f"+{int(x)}+{int(y)}")
 
     def _apply_size(self):
         self.root.geometry(f"{self._w}x{self._h}")
@@ -335,14 +294,12 @@ class Hud:
         self._apply(*self._expanded_xy())
 
     def _clamp(self):
-        left, top, right, bottom = self._bounds
-        self._x = max(left, min(self._x, right - self._w))
-        self._y = max(top, min(self._y, bottom - self._h))
+        self._x, self._y = clamp_window(self._x, self._y, self._w, self._h, self._bounds)
 
     def _detect_dock(self, x, y):
         left, top, right, bottom = self._bounds
-        distances = {"left": abs(x - left), "right": abs(right - x - self._w),
-                     "top": abs(y - top), "bottom": abs(bottom - y - self._h)}
+        distances = {"left": x - left, "right": right - x - self._w,
+                     "top": y - top, "bottom": bottom - y - self._h}
         closest = min(distances, key=distances.get)
         return closest if distances[closest] <= DOCK_SNAP else None
 
@@ -364,7 +321,9 @@ class Hud:
         self.collapsed = False
         self._tab.destroy()
         self._tab = None
+        self._idle_since = None
         self.root.deiconify()
+        self.root.update_idletasks()
         round_window(self.root)
         self._apply(*self._expanded_xy())
         self.root.lift()
@@ -380,16 +339,21 @@ class Hud:
         x = {"left": left, "right": right - width}.get(self.dock, x)
         y = {"top": top, "bottom": bottom - height}.get(self.dock, y)
         tab = tk.Toplevel(self.root)
+        tab.withdraw()
         tab.overrideredirect(True)
         tab.attributes("-topmost", True)
         tab.attributes("-alpha", 0.88)
         tab.configure(bg=ACCENT)
         tab.geometry(f"{width}x{height}")
+        tab.deiconify()
         tab.update_idletasks()
-        hwnd = window_handle(tab)
-        ctypes.windll.user32.SetWindowPos(wintypes.HWND(hwnd), HWND_TOPMOST, x, y, 0, 0,
-                                         SWP_NOSIZE | SWP_NOACTIVATE)
-        round_window(tab, 6)
+        try:
+            place_window(tab, x, y, topmost=True)
+            round_window(tab, 6)
+        except OSError:
+            tab.destroy()
+            self._idle_since = None
+            return
         tab.bind("<Button-1>", lambda _event: self._expand())
         self._tab = tab
         self.collapsed = True
@@ -397,8 +361,8 @@ class Hud:
 
     def _hit_area(self):
         if self.collapsed:
-            x, y = self._tab.winfo_rootx(), self._tab.winfo_rooty()
-            width, height = self._tab.winfo_width(), self._tab.winfo_height()
+            x, y, right, bottom = window_rect(self._tab)
+            width, height = right - x, bottom - y
         else:
             x, y, width, height = self._x, self._y, self._w, self._h
         m = HIT_MARGIN
@@ -413,17 +377,6 @@ class Hud:
                 u.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE, cur | WS_EX_TRANSPARENT | WS_EX_LAYERED)
             else:
                 u.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE, (cur & ~WS_EX_TRANSPARENT) | WS_EX_LAYERED)
-        except Exception:
-            pass
-
-    def _assert_topmost(self):
-        """定期重申置顶 —— 单靠 Tk 的 -topmost 会被别的窗口抢走层级。"""
-        try:
-            hwnd = self._hwnd()
-            if hwnd:
-                ctypes.windll.user32.SetWindowPos(
-                    wintypes.HWND(hwnd), HWND_TOPMOST, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
         except Exception:
             pass
 
@@ -452,68 +405,66 @@ class Hud:
                 self._idle_since = now
             elif now - self._idle_since >= COLLAPSE_DELAY:
                 self._collapse()
-            self._topmost_n = getattr(self, "_topmost_n", 0) + 1
-            if not self.collapsed and self._topmost_n % TOPMOST_EVERY == 0:
-                self._assert_topmost()
         finally:
             self.root.after(POLL_MS, self._poll)
 
     def _bind_events(self):
-        state = {"x": 0, "y": 0, "ox": 0, "oy": 0}
-        drag_widgets = [self.root, self.outer] + self.labels
+        anchor = None
+
+        def can_drag(widget):
+            return widget.winfo_toplevel() == self.root and isinstance(
+                widget, (tk.Tk, tk.Frame, tk.Label),
+            )
 
         def press(e):
-            if e.widget not in drag_widgets:
+            nonlocal anchor
+            if not can_drag(e.widget):
                 return
             self._close_menu()
-            self._dragging = True
-            state.update({"x": e.x_root, "y": e.y_root, "ox": self._x, "oy": self._y})
+            anchor = e.x_root, e.y_root, self._x, self._y
 
         def move(e):
-            if not self._dragging:
+            if anchor is None:
                 return
-            self._apply(state["ox"] + (e.x_root - state["x"]),
-                        state["oy"] + (e.y_root - state["y"]))
+            x, y, ox, oy = anchor
+            dx, dy = e.x_root - x, e.y_root - y
+            if self._dragging or max(abs(dx), abs(dy)) >= 4:
+                self._dragging = True
+                self._apply(ox + dx, oy + dy)
 
         def release(e):
+            nonlocal anchor
+            anchor = None
             if not self._dragging:
                 return
             self._dragging = False
-            self.collapsed = False
             self._bounds = monitor_bounds(e.x_root, e.y_root)
-            d = self._detect_dock(self._x, self._y)
+            self.dock = self._detect_dock(self._x, self._y)
             self._clamp()
-            self.dock = d
-            if d:
-                x, y = self._expanded_xy()
-                self._apply(x, y)
-                self._idle_since = None
-            else:
-                self._clamp()
-                self._apply(self._x, self._y)
+            self._apply(*self._expanded_xy())
+            self._idle_since = None
             self._save_state()
 
         def dbl(e):
-            if e.widget not in drag_widgets:
+            nonlocal anchor
+            if not can_drag(e.widget) or self._dragging:
                 return
+            anchor = None
             self._toggle_detail()
             return "break"
 
-        for w in drag_widgets:
-            w.bind("<Button-1>", press)
-            w.bind("<B1-Motion>", move)
-            w.bind("<ButtonRelease-1>", release)
-            w.bind("<Double-Button-1>", dbl)
-
+        self.root.bind("<ButtonPress-1>", press)
+        self.root.bind("<B1-Motion>", move)
+        self.root.bind("<ButtonRelease-1>", release)
+        self.root.bind("<Double-Button-1>", dbl)
         self.root.bind("<Button-3>", lambda e: self._popup(e.x_root, e.y_root))
         self.root.bind("<Escape>", lambda e: self._close_menu())
 
     def _toggle_detail(self):
         self.detailed = not self.detailed
         self._relayout()
-        if self.dock:
-            x, y = self._expanded_xy()
-            self._apply(x, y)
+        self._clamp()
+        self._apply(*self._expanded_xy())
         self._save_state()
         self.refresh()
 
@@ -535,6 +486,7 @@ class Hud:
         ]
 
         top = tk.Toplevel(self.root)
+        top.withdraw()
         top.overrideredirect(True)
         top.attributes("-topmost", True)
         top.configure(bg=MENU_BORDER)
@@ -542,7 +494,7 @@ class Hud:
         self._menu_win = top
 
         inner = tk.Frame(top, bg=MENU_BG)
-        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        inner.pack(fill="both", expand=True, padx=1, pady=5)
 
         for it in items:
             if it is None:
@@ -567,33 +519,30 @@ class Hud:
             row.bind("<Enter>", enter)
             row.bind("<Leave>", leave)
             row.bind("<Button-1>", click)
-            # 菜单也要能拖动浮窗之外的东西？不需要；点空白关闭即可
-            top.bind("<Button-1>", lambda e: self._close_menu(), add="+")
 
         top.update_idletasks()
         mw, mh = top.winfo_reqwidth(), top.winfo_reqheight()
-        left, upper, right, lower = monitor_bounds(x, y)
-        px = min(max(left, x), max(left, right - mw - 4))
-        py = min(max(upper, y), max(upper, lower - mh - 4))
-        ctypes.windll.user32.SetWindowPos(wintypes.HWND(window_handle(top)), HWND_TOPMOST,
-                                         px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)
+        px, py = clamp_window(x, y, mw, mh, monitor_bounds(x, y))
+        top.deiconify()
+        top.update_idletasks()
+        place_window(top, px, py, topmost=True)
         round_window(top, 12)
+        top.bind("<Button-1>", lambda _event: self._close_menu())
+        top.bind("<Escape>", lambda _event: self._close_menu())
+        top.bind("<FocusOut>", lambda event: self._close_menu() if event.widget == top else None)
         try:
             top.grab_set()
+            top.focus_force()
         except Exception:
             pass
 
     def _close_menu(self):
-        if self._menu_win is not None:
-            try:
-                self._menu_win.grab_release()
-            except Exception:
-                pass
-            try:
-                self._menu_win.destroy()
-            except Exception:
-                pass
-            self._menu_win = None
+        top = self._menu_win
+        self._menu_win = None
+        if top is not None and top.winfo_exists():
+            if top.grab_current() == top:
+                top.grab_release()
+            top.destroy()
 
     # ------------------------------------------------------------ 开关
     def _toggle_auto_hide(self):
@@ -605,6 +554,7 @@ class Hud:
     def _snap(self, side: str):
         self._expand()
         self.dock = side
+        self._clamp()
         x, y = self._expanded_xy()
         self._apply(x, y)
         self._save_state()

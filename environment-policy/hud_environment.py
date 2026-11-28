@@ -49,9 +49,9 @@ def _request(action, body):
 
 
 class EnvironmentPane:
-    def __init__(self, parent, on_resize, *, bg, fg, muted, font):
-        self.on_resize = on_resize
-        self.expanded = False
+    def __init__(self, parent, monitor, *, bg, fg, muted, font):
+        self.monitor = monitor
+        self.detailed = None
         self.pending = set()
         self.queue = queue.SimpleQueue()
         self.models = {}
@@ -61,20 +61,20 @@ class EnvironmentPane:
         self.settings_window = None
         self.whitelist_window = None
         self.frame = tk.Frame(parent, bg=bg)
-        self.frame.pack(fill="x", pady=(5, 0))
+        self.frame.pack(fill="x", before=monitor, pady=(0, 8))
 
-        row = tk.Frame(self.frame, bg=bg)
-        row.pack(fill="x")
-        self.summary = tk.Label(row, text="环境状态读取中…", bg=bg, fg=muted, font=font, anchor="w")
-        self.summary.pack(side="left", fill="x", expand=True)
-        self.toggle_button = Pill(row, "环境助手 ▾", self.toggle, font=font)
-        self.toggle_button.pack(side="right")
-
-        self.details = tk.Frame(self.frame, bg=bg)
-        self.detail_status = tk.Label(self.details, bg=bg, fg=muted, font=font, anchor="w", justify="left")
-        self.detail_status.pack(fill="x", pady=(4, 3))
-        actions = tk.Frame(self.details, bg=bg)
-        actions.pack(fill="x")
+        status = tk.Frame(self.frame, bg=bg, highlightbackground=BORDER, highlightthickness=1)
+        status.pack(fill="x")
+        self.summary = tk.Label(status, text="环境状态读取中…", bg=bg, fg=muted, font=font, anchor="w")
+        self.summary.pack(fill="x", padx=8, pady=(5, 4))
+        self.status_detail = tk.Frame(status, bg=bg)
+        self.detail_status = tk.Label(self.status_detail, bg=bg, fg=muted, font=font,
+                                      anchor="w", justify="left")
+        self.detail_status.pack(fill="x")
+        self.message = tk.Label(self.status_detail, bg=bg, fg=fg, font=font, anchor="w",
+                                 justify="left", wraplength=460, height=2, text=" ")
+        self.message.pack(fill="x", pady=(2, 0))
+        self.actions = actions = tk.Frame(self.frame, bg=bg)
         for index, (title, command) in enumerate((
             ("直连白名单", self.open_whitelist),
             ("模型设置", self.open_model_settings),
@@ -88,9 +88,8 @@ class EnvironmentPane:
                 row=index // 3, column=index % 3, sticky="ew", padx=(0, 5), pady=(0, 5),
             )
 
-        self.message = tk.Label(self.details, bg=bg, fg=muted, font=font, anchor="w", wraplength=440)
-        self.message.pack(fill="x", pady=(3, 4))
-        ask = tk.Frame(self.details, bg=bg)
+        self.chat = tk.Frame(parent, bg=bg)
+        ask = tk.Frame(self.chat, bg=bg)
         ask.pack(fill="x")
         self.model = ttk.Combobox(ask, state="readonly", width=18, font=font)
         self.model.pack(side="left")
@@ -100,7 +99,7 @@ class EnvironmentPane:
         self.prompt.bind("<Return>", lambda _event: self.send())
         self.ask = Pill(ask, "提问", self.send, state="disabled", primary=True, font=font)
         self.ask.pack(side="right")
-        answer_card = Card(self.details)
+        answer_card = Card(self.chat)
         answer_card.pack(fill="x", pady=(6, 0))
         answer_row = answer_card.content
         scroll = ttk.Scrollbar(answer_row)
@@ -111,20 +110,25 @@ class EnvironmentPane:
         scroll.config(command=self.answer.yview)
         scroll.pack(side="right", fill="y")
         self.answer.pack(side="left", fill="both", expand=True)
+        answer_card.fit(self.answer.winfo_reqheight())
+        self._show_answer("Agent 的回答会显示在这里。")
 
         self.frame.after(1, self.refresh)
         self.frame.after(100, self._drain)
         self.frame.after(5000, self._tick)
 
-    def toggle(self):
-        self.expanded = not self.expanded
-        if self.expanded:
-            self.details.pack(fill="x")
-            self.refresh()
+    def set_detailed(self, value):
+        if self.detailed == value:
+            return
+        self.detailed = value
+        if value:
+            self.status_detail.pack(fill="x", padx=8, pady=(0, 6))
+            self.actions.pack(fill="x", pady=(6, 0))
+            self.chat.pack(fill="x", after=self.monitor, pady=(8, 0))
         else:
-            self.details.pack_forget()
-        self.toggle_button.configure(text="环境助手 ▴" if self.expanded else "环境助手 ▾")
-        self.on_resize()
+            self.status_detail.pack_forget()
+            self.actions.pack_forget()
+            self.chat.pack_forget()
 
     def refresh(self):
         self._run("/status")
@@ -163,6 +167,7 @@ class EnvironmentPane:
         self.answer.configure(state="normal")
         self.answer.delete("1.0", "end")
         self.answer.insert("1.0", value)
+        self.answer.yview_moveto(0)
         self.answer.configure(state="disabled")
 
     def _drain(self):
@@ -245,10 +250,8 @@ class EnvironmentPane:
         if self.settings_window is not None and self.settings_window.winfo_exists():
             self.settings_window.lift()
             return
-        window = self.settings_window = dialog(self.frame, "Agent 模型设置")
-        window.resizable(False, False)
-        form = ttk.Frame(window, padding=16)
-        form.pack(fill="both", expand=True)
+        window, form = dialog(self.frame, "Agent 模型设置")
+        self.settings_window = window
         options = dict(self.options)
         options[NEW_AGGREGATE] = {"local": False, "aggregate": True, "model": "", "base": ""}
         labels = {"新增聚合 API": NEW_AGGREGATE}
@@ -263,8 +266,8 @@ class EnvironmentPane:
         default = tk.BooleanVar(window)
         clear_key = tk.BooleanVar(window)
         for label, widget in (("模型", pick), ("HTTPS API 地址", base_url), ("模型 ID", model_id), ("API Key", api_key)):
-            ttk.Label(form, text=label).pack(anchor="w", pady=(5, 0))
-            widget.pack(fill="x")
+            ttk.Label(form, text=label, style="Form.TLabel").pack(anchor="w", pady=(3, 3))
+            widget.pack(fill="x", pady=(0, 6))
         clear = ttk.Checkbutton(form, text="移除浮窗保存的 API Key", variable=clear_key)
         clear.pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(form, text="设为浮窗默认模型", variable=default).pack(anchor="w")
@@ -303,12 +306,11 @@ class EnvironmentPane:
 
         self.settings_save = Pill(form, "保存并选择", save, primary=True)
         self.settings_save.pack(side="right")
-        Pill(form, "关闭", window.destroy).pack(side="right", padx=6)
+        Pill(form, "取消", window.destroy).pack(side="right", padx=6)
         selected = self.models.get(self.model.get()) or self.default
         pick.set(next((label for label, name in labels.items() if name == selected), next(iter(labels))))
         pick.bind("<<ComboboxSelected>>", update)
         update()
-        window.lift()
 
     def interaction_open(self):
         return any(window is not None and window.winfo_exists()
@@ -318,12 +320,10 @@ class EnvironmentPane:
         if self.whitelist_window is not None and self.whitelist_window.winfo_exists():
             self.whitelist_window.lift()
             return
-        window = self.whitelist_window = dialog(self.frame, "本机直连白名单")
-        window.resizable(True, True)
-        form = ttk.Frame(window, padding=18)
-        form.pack(fill="both", expand=True)
-        ttk.Label(form, text="本机直连白名单", font=("Segoe UI", 13, "bold")).pack(anchor="w")
-        ttk.Label(form, text="本机所有订阅共用，仅在规则模式放行。", foreground=MUTED).pack(anchor="w", pady=(2, 12))
+        window, form = dialog(self.frame, "本机直连白名单")
+        self.whitelist_window = window
+        ttk.Label(form, text="本机所有订阅共用，仅在规则模式放行。",
+                  foreground=MUTED).pack(anchor="w", pady=(0, 12))
         kinds = {"完整域名": "DOMAIN", "域名后缀": "DOMAIN-SUFFIX", "单个 IP": "IP"}
         names = {value: key for key, value in kinds.items()}
         names.update({"IP-CIDR": "单个 IP", "IP-CIDR6": "单个 IP"})
@@ -426,4 +426,3 @@ class EnvironmentPane:
         tree.bind("<<TreeviewSelect>>", select_row)
         disabled(True)
         self._run("/whitelist")
-        window.lift()
