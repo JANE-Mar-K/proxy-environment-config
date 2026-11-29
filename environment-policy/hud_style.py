@@ -1,17 +1,47 @@
-"""Shared desktop window and control styling."""
+"""Shared desktop window and control styling.
+
+Visual language "quiet signal": blue-black glass, one-pixel hairlines,
+a periwinkle accent with cyan→violet→magenta interaction gradients.
+Signal colors stay green / amber / red; everything is drawn with Tk
+primitives so the HUD keeps zero dependencies.
+"""
+from __future__ import annotations
+
 import ctypes
 from ctypes import wintypes
+import math
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
 
-BG = "#000000"
-SURFACE = "#151515"
-BORDER = "#383838"
-TEXT = "#f0f0f0"
-MUTED = "#b5b5b5"
-ACCENT = "#dedede"
-HOVER = "#2a2a2a"
+# ---------------------------------------------------------------- 色板
+BG = "#06070D"            # 窗口底色
+SURFACE = "#0B0D16"       # 面板
+PANEL = SURFACE
+PANEL_HI = "#111426"      # 悬停面板
+BORDER = "#1B2033"        # 发丝线
+BORDER_HI = "#2D3552"
+TEXT = "#E2E6F5"
+MUTED = "#8A93B2"
+DIM = "#525A78"
+ACCENT = "#7C8CFF"        # 主交互色：蓝紫
+ACCENT_2 = "#C06BFF"      # 紫红
+ACCENT_3 = "#54E0FF"      # 青蓝
+ACCENT_DEEP = "#4C5BD6"
+ACCENT_SOFT = "#141838"
+VIOLET = ACCENT_2
+HOVER = PANEL_HI
+INK = "#070812"           # 强调色上的深色文字
+GLOW_STOPS = (ACCENT_3, ACCENT, ACCENT_2)
+
+OK = "#3FE0A8"
+INFO = "#6F7BA0"
+WARN = "#F2C46D"
+BAD = "#FF7A8A"
+LEAK = "#FF4D6D"
+
+UI = "Segoe UI"
+ICON = "Segoe UI Symbol"
 
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
@@ -88,26 +118,844 @@ def round_window(window, radius=18):
             ctypes.windll.gdi32.DeleteObject(wintypes.HRGN(region))
 
 
+# ---------------------------------------------------------------- 颜色工具
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    color = color.lstrip("#")
+    return int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
+
+
+def mix(first: str, second: str, amount: float) -> str:
+    """把 first 按 amount 混向 second，用于模拟透明度与渐变。"""
+    amount = max(0.0, min(1.0, amount))
+    a, b = _rgb(first), _rgb(second)
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * amount) for x, y in zip(a, b))
+
+
+def ramp(t: float, stops=GLOW_STOPS) -> str:
+    """在多段色标之间取色，t 超出范围会钳制。"""
+    t = max(0.0, min(1.0, t)) * (len(stops) - 1)
+    index = min(len(stops) - 2, int(t))
+    return mix(stops[index], stops[index + 1], t - index)
+
+
+def paint_gradient(canvas, x0, y0, x1, y1, *, vertical=True, stops=GLOW_STOPS,
+                   phase: float = 0.0, tag=None, brightness: float = 1.0, fade=None):
+    """在矩形内画多段流光渐变，用于呼吸下划线和章节刻线。"""
+    length = max(1, int((y1 - y0) if vertical else (x1 - x0)))
+    for offset in range(length):
+        color = ramp((offset / length + phase) % 1.0, stops)
+        if brightness < 0.999:
+            color = mix(fade or BG, color, max(0.0, brightness))
+        if vertical:
+            canvas.create_line(x0, y0 + offset, x1, y0 + offset, fill=color, tags=tag)
+        else:
+            canvas.create_line(x0 + offset, y0, x0 + offset, y1, fill=color, tags=tag)
+
+
+# ---------------------------------------------------------------- 主题
+
 def configure_theme(window):
     style = ttk.Style(window)
     if "clam" in style.theme_names():
         style.theme_use("clam")
     style.configure("TFrame", background=BG)
-    style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
-    style.configure("Form.TLabel", foreground=MUTED, font=("Segoe UI", 9, "bold"))
-    style.configure("TCheckbutton", background=BG, foreground=TEXT, indicatormargin=6)
-    style.map("TCheckbutton", background=[("active", SURFACE)], foreground=[("disabled", MUTED)])
+    style.configure("TLabel", background=BG, foreground=TEXT, font=(UI, 9))
+    style.configure("Form.TLabel", foreground=MUTED, font=(UI, 8, "bold"))
+    style.configure("TCheckbutton", background=BG, foreground=MUTED, indicatormargin=7,
+                    font=(UI, 9), indicatorbackground=PANEL, indicatorforeground=ACCENT,
+                    indicatorrelief="flat", bordercolor=BORDER, lightcolor=BORDER,
+                    darkcolor=BORDER, upperbordercolor=BORDER, lowerbordercolor=BORDER)
+    style.map("TCheckbutton",
+              background=[("active", PANEL)],
+              foreground=[("active", TEXT), ("selected", TEXT)],
+              indicatorbackground=[("selected", PANEL), ("active", PANEL_HI)],
+              indicatorforeground=[("selected", ACCENT)])
     for name in ("TEntry", "TCombobox"):
-        style.configure(name, fieldbackground=SURFACE, background=SURFACE,
+        style.configure(name, fieldbackground=PANEL, background=PANEL,
                         foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER,
-                        lightcolor=BORDER, darkcolor=BORDER, arrowcolor=TEXT, padding=(8, 5))
-        style.map(name, fieldbackground=[("readonly", SURFACE)], foreground=[("readonly", TEXT)])
-    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT,
-                    rowheight=29, borderwidth=0, font=("Segoe UI", 10))
-    style.configure("Treeview.Heading", background=BG, foreground=MUTED, borderwidth=0,
-                    lightcolor=BG, darkcolor=BG, font=("Segoe UI", 9, "bold"))
-    style.map("Treeview", background=[("selected", HOVER)], foreground=[("selected", TEXT)])
-    style.configure("Vertical.TScrollbar", background=SURFACE, troughcolor=BG, bordercolor=BG, arrowcolor=MUTED)
+                        lightcolor=BORDER, darkcolor=BORDER, arrowcolor=MUTED,
+                        selectbackground=PANEL, selectforeground=TEXT,
+                        padding=(8, 5))
+        style.map(name, fieldbackground=[("readonly", PANEL), ("disabled", BG)],
+                  foreground=[("readonly", TEXT), ("disabled", DIM)],
+                  selectbackground=[("readonly", PANEL), ("focus", PANEL)],
+                  selectforeground=[("readonly", TEXT)],
+                  background=[("active", PANEL_HI)], bordercolor=[("focus", BORDER_HI)])
+    style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
+                    rowheight=28, borderwidth=0, font=(UI, 9))
+    style.configure("Treeview.Heading", background=BG, foreground=DIM, borderwidth=0,
+                    lightcolor=BG, darkcolor=BG, font=(UI, 8, "bold"))
+    style.map("Treeview", background=[("selected", "#232A52")],
+              foreground=[("selected", TEXT)])
+    style.configure("Vertical.TScrollbar", background=BORDER, troughcolor=BG,
+                    bordercolor=BG, arrowcolor=MUTED, arrowsize=12)
+    # 无原生箭头的 Combobox：箭头由 HUD 自己用图案图标绘制。
+    style.layout("Hud.TCombobox", [
+        ("Combobox.field", {"sticky": "nswe", "children": [
+            ("Combobox.padding", {"sticky": "nswe", "children": [
+                ("Combobox.textarea", {"sticky": "nswe"}),
+            ]}),
+        ]}),
+    ])
+    style.configure("Hud.TCombobox", fieldbackground=PANEL, background=PANEL,
+                    foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER,
+                    lightcolor=BORDER, darkcolor=BORDER, padding=(8, 5, 28, 5),
+                    selectbackground=PANEL, selectforeground=TEXT)
+    style.map("Hud.TCombobox",
+              fieldbackground=[("readonly", PANEL), ("disabled", BG)],
+              foreground=[("readonly", TEXT), ("disabled", DIM)],
+              selectbackground=[("readonly", PANEL), ("focus", PANEL)],
+              selectforeground=[("readonly", TEXT)],
+              bordercolor=[("focus", BORDER_HI)])
+    window.option_add("*TCombobox*Listbox.background", PANEL)
+    window.option_add("*TCombobox*Listbox.foreground", TEXT)
+    window.option_add("*TCombobox*Listbox.selectBackground", "#232A52")
+    window.option_add("*TCombobox*Listbox.selectForeground", TEXT)
+
+
+# ---------------------------------------------------------------- 基础绘制
+
+def rounded_surface(canvas, width, height, radius, color, edge, **options):
+    return canvas.create_polygon(
+        radius, 1, width - radius, 1, width, 1, width, radius, width, height - 1,
+        width - radius, height - 1, radius, height - 1, 1, height - 1, 1, radius, 1, 1,
+        smooth=True, splinesteps=24, fill=color, outline=edge, **options,
+    )
+
+
+def chamfered_surface(canvas, width, height, cut, color, edge, **options):
+    """切角矩形：用直线代替圆角，避免 Tk 圆角锯齿。"""
+    w, h = width - 1, height - 1
+    cut = max(1, min(cut, w // 2, h // 2))
+    points = (
+        cut, 1, w - cut, 1, w, cut, w, h - cut,
+        w - cut, h, cut, h, 1, h - cut, 1, cut,
+    )
+    return canvas.create_polygon(*points, fill=color, outline=edge, **options)
+
+
+class GradientRule(tk.Canvas):
+    """标题下的一条渐隐发丝线，颜色随判定等级变化。"""
+
+    def __init__(self, parent, color=ACCENT, height=2, fade=None):
+        super().__init__(parent, height=height, borderwidth=0, highlightthickness=0,
+                         bg=parent.cget("bg"))
+        self.color = color
+        self.fade = fade or parent.cget("bg")
+        self.bind("<Configure>", self.redraw)
+
+    def set_color(self, color):
+        if color != self.color:
+            self.color = color
+            self.redraw()
+
+    def redraw(self, _event=None):
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        steps = 56
+        for index in range(steps):
+            start = index * width / steps
+            end = (index + 1) * width / steps
+            shade = mix(self.color, self.fade, (index / (steps - 1)) ** 0.75)
+            self.create_rectangle(start, 0, end, height, fill=shade, width=0)
+
+
+class SectionRule(tk.Frame):
+    """章节规：强调刻线 + 中文小标题 + 发丝线 + 英文小字。"""
+
+    def __init__(self, parent, title, hint="", *, bg=None, color=ACCENT):
+        base = bg or parent.cget("bg")
+        super().__init__(parent, bg=base)
+        tick = tk.Canvas(self, width=3, height=10, bg=base, borderwidth=0, highlightthickness=0)
+        paint_gradient(tick, 0, 0, 3, 10, vertical=True, stops=(color, ACCENT_2, ACCENT_3))
+        tick.pack(side="left", pady=(1, 0))
+        tk.Label(self, text=title, bg=base, fg=MUTED, font=(UI, 9, "bold")).pack(
+            side="left", padx=(7, 0))
+        if hint:
+            tk.Label(self, text=hint, bg=base, fg=DIM, font=(UI, 7, "bold")).pack(
+                side="right", pady=(1, 0))
+        tk.Frame(self, bg=BORDER, height=1).pack(
+            side="left", fill="x", expand=True, padx=(9, 9), pady=(3, 0))
+
+
+class StatusChip(tk.Canvas):
+    """标题栏右侧的判定胶囊。"""
+
+    def __init__(self, parent, bg=BG):
+        super().__init__(parent, height=23, bg=bg, borderwidth=0, highlightthickness=0)
+        self.face = tkfont.Font(parent, font=(UI, 9, "bold"))
+        self.color = ACCENT
+        self.text = "…"
+        self.bind("<Configure>", self.redraw)
+        self.set_state(ACCENT, "…")
+
+    def set_state(self, color, text):
+        self.color, self.text = color, text
+        self.configure(width=self.face.measure(text) + 38)
+        self.redraw()
+
+    def redraw(self, _event=None):
+        self.delete("all")
+        width, height = self.winfo_width() - 1, self.winfo_height() - 1
+        if width < 8 or height < 8:
+            return
+        color = self.color
+        chamfered_surface(self, width, height, 5, mix(color, BG, 0.90),
+                          mix(color, BG, 0.55))
+        self.create_oval(10, height / 2 - 2.5, 15, height / 2 + 2.5,
+                         fill=color, outline="")
+        self.create_text(22, height / 2, text=self.text, anchor="w",
+                         fill=TEXT, font=self.face)
+
+
+class ModeChip(tk.Canvas):
+    """标题栏里的代理模式胶囊：规则 / 全局 / 直连。"""
+
+    def __init__(self, parent, bg=BG):
+        super().__init__(parent, height=21, bg=bg, borderwidth=0, highlightthickness=0)
+        self.face = tkfont.Font(parent, font=(UI, 8, "bold"))
+        self.icon_face = tkfont.Font(parent, font=(ICON, 9, "bold"))
+        self.text = "—"
+        self.color = MUTED
+        self.bind("<Configure>", self.redraw)
+        self.set_state("—", MUTED)
+
+    def set_state(self, text, color):
+        self.text, self.color = text, color
+        width = self.face.measure(text) + self.icon_face.measure("⇄") + 27
+        self.configure(width=max(52, width))
+        self.redraw()
+
+    def redraw(self, _event=None):
+        self.delete("all")
+        width, height = self.winfo_width() - 1, self.winfo_height() - 1
+        if width < 10 or height < 8:
+            return
+        chamfered_surface(self, width, height, 6, mix(self.color, BG, 0.90),
+                          mix(self.color, BG, 0.52))
+        self.create_text(9, height / 2, text="⇄", anchor="w", fill=self.color,
+                         font=self.icon_face)
+        self.create_text(24, height / 2, text=self.text, anchor="w",
+                         fill=mix(self.color, TEXT, 0.35), font=self.face)
+
+
+class StatusRail(tk.Canvas):
+    """左侧信号灯条：正常时粉蓝紫渐变呼吸，异常时保持信号色。"""
+
+    def __init__(self, parent, width=3):
+        super().__init__(parent, width=width, height=1, bg=BG,
+                         borderwidth=0, highlightthickness=0)
+        self.color = ACCENT
+        self.normal = True
+        self.phase = 0.0
+        self.job = None
+        self.bind("<Configure>", lambda _event: self.redraw())
+        self.bind("<Destroy>", lambda _event: self._stop(), add="+")
+        self._tick()
+
+    def set_color(self, color, normal=False):
+        self.color, self.normal = color, normal
+        self.redraw()
+
+    def _tick(self):
+        try:
+            if not self.winfo_exists():
+                return
+            self.phase = (self.phase + 0.012) % 1.0
+            if self.winfo_ismapped():
+                self.redraw()
+            self.job = self.after(100, self._tick)
+        except tk.TclError:
+            self.job = None
+
+    def _stop(self):
+        if self.job is not None:
+            try:
+                self.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+
+    def redraw(self):
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 1 or height < 2:
+            return
+        breath = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(2 * math.pi * self.phase))
+        for y in range(height):
+            if self.normal:
+                t = (y / max(1, height - 1) + self.phase * 0.12) % 1.0
+                base = ramp(t, (ACCENT_2, ACCENT, ACCENT_3))
+                color = mix(BG, base, 0.50 + 0.42 * breath)
+            else:
+                color = mix(BG, self.color, 0.90)
+            self.create_line(0, y, width, y, fill=color)
+
+
+class Card(tk.Canvas):
+    def __init__(self, parent, inset=1, fill=None, edge=None, radius=11):
+        super().__init__(parent, borderwidth=0, highlightthickness=0, bg=parent.cget("bg"), height=1)
+        self.inset = inset
+        self.fill = fill or PANEL
+        self.edge = edge or BORDER
+        self.radius_limit = radius
+        self.content = tk.Frame(self, bg=self.fill)
+        self.surface = self.create_window(inset, inset, anchor="nw", window=self.content)
+        self.bind("<Configure>", self._draw)
+
+    def fit(self, content_height):
+        self.configure(height=content_height + 2 * self.inset)
+        self.itemconfigure(self.surface, height=content_height)
+
+    def _draw(self, event):
+        self.delete("background")
+        self.itemconfigure(self.surface, width=max(1, event.width - 2 * self.inset))
+        radius = min(self.radius_limit, event.width // 2, event.height // 2)
+        shape = rounded_surface(self, event.width - 1, event.height - 1, radius,
+                                self.fill, self.edge, tags="background")
+        self.tag_lower(shape)
+
+
+class Pill(tk.Canvas):
+    def __init__(self, parent, text, command, *, primary=False, state="normal", font=(UI, 9)):
+        self.text = text
+        self.command = command
+        self.primary = primary
+        self.state = state
+        self.hot = False
+        self.focused = False
+        self.face = tkfont.Font(parent, font=font)
+        super().__init__(parent, width=self.face.measure(text) + 26,
+                         height=max(27, self.face.metrics("linespace") + 12),
+                         highlightthickness=0, borderwidth=0, cursor="hand2",
+                         bg=BG if isinstance(parent, ttk.Frame) else parent.cget("bg"),
+                         takefocus=True)
+        self.bind("<Configure>", self.redraw)
+        self.bind("<Enter>", lambda _event: self._hover(True))
+        self.bind("<Leave>", lambda _event: self._hover(False))
+        self.bind("<FocusIn>", lambda _event: self._focus(True))
+        self.bind("<FocusOut>", lambda _event: self._focus(False))
+        self.bind("<ButtonRelease-1>", lambda event: self.invoke() if
+                  0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height() else None)
+        self.bind("<space>", lambda _event: self.invoke())
+        self.bind("<Return>", lambda _event: self.invoke())
+
+    def configure(self, cnf=None, **kwargs):
+        text = kwargs.pop("text", None)
+        state = kwargs.pop("state", None)
+        if text is not None:
+            self.text = text
+            kwargs["width"] = self.face.measure(text) + 26
+        if state is not None:
+            self.state = state
+            kwargs["takefocus"] = state != "disabled"
+        result = super().configure(cnf, **kwargs)
+        if text is not None or state is not None:
+            self.redraw()
+        return result
+
+    config = configure
+
+    def _hover(self, value):
+        self.hot = value
+        self.redraw()
+
+    def _focus(self, value):
+        self.focused = value
+        self.redraw()
+
+    def redraw(self, _event=None):
+        self.delete("all")
+        width, height = self.winfo_width() - 1, self.winfo_height() - 1
+        if width < 4 or height < 4:
+            return
+        if self.state == "disabled":
+            face, ink, edge = PANEL, DIM, BORDER
+        elif self.primary:
+            face = mix(ACCENT_SOFT, ACCENT, 0.16) if self.hot else ACCENT_SOFT
+            ink, edge = ACCENT, ACCENT if self.hot or self.focused else ACCENT_DEEP
+        else:
+            face = PANEL_HI if self.hot else PANEL
+            ink = TEXT
+            edge = ACCENT if self.focused else (BORDER_HI if self.hot else BORDER)
+        chamfered_surface(self, width, height, 4, face, edge)
+        if self.hot and self.state != "disabled":
+            paint_gradient(self, 8, height - 2, width - 8, height - 1, vertical=False,
+                           brightness=0.85, fade=face)
+        self.create_text(width / 2, height / 2, text=self.text, fill=ink, font=self.face)
+
+    def invoke(self):
+        if self.state != "disabled":
+            return self.command()
+
+
+class Tooltip:
+    """悬停名称：渐变竖条 + 深色小卡，不抢焦点。"""
+
+    def __init__(self, widget, text, delay=360):
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self.top = None
+        self.job = None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<ButtonPress-1>", self._leave, add="+")
+        widget.bind("<Destroy>", self._destroy, add="+")
+
+    def _enter(self, _event=None):
+        self._cancel()
+        self.job = self.widget.after(self.delay, self.show)
+
+    def _leave(self, _event=None):
+        self._cancel()
+        self.hide()
+
+    def _cancel(self):
+        if self.job is not None:
+            try:
+                self.widget.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+
+    def show(self):
+        if self.top is not None or not self.widget.winfo_exists():
+            return
+        top = tk.Toplevel(self.widget)
+        top.withdraw()
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.configure(bg=BORDER_HI)
+        shell = tk.Frame(top, bg=PANEL_HI)
+        shell.pack(fill="both", expand=True, padx=1, pady=1)
+        row = tk.Frame(shell, bg=PANEL_HI)
+        row.pack(fill="x", padx=(9, 12), pady=6)
+        tick = tk.Canvas(row, width=2, height=14, bg=PANEL_HI, borderwidth=0,
+                         highlightthickness=0)
+        paint_gradient(tick, 0, 0, 2, 14, vertical=True)
+        tick.pack(side="left", pady=(1, 0))
+        tk.Label(row, text=self.text, bg=PANEL_HI, fg=TEXT, font=(UI, 9)).pack(
+            side="left", padx=(8, 0))
+        top.update_idletasks()
+        width, height = top.winfo_reqwidth(), top.winfo_reqheight()
+        owner_x, owner_y = self.widget.winfo_rootx(), self.widget.winfo_rooty()
+        owner_w, owner_h = self.widget.winfo_width(), self.widget.winfo_height()
+        x = owner_x + owner_w // 2 - width // 2
+        y = owner_y - height - 6
+        bounds = monitor_bounds(owner_x + owner_w // 2, owner_y + owner_h // 2)
+        if y < bounds[1] + 4:
+            y = owner_y + owner_h + 6
+        x, y = clamp_window(x, y, width, height, bounds)
+        top.geometry(f"{width}x{height}")
+        top.attributes("-alpha", 0.0)
+        top.deiconify()
+        top.update_idletasks()
+        place_window(top, x, y, topmost=True)
+        self.top = top
+        self._fade(0)
+
+    def _fade(self, step):
+        if self.top is None or not self.top.winfo_exists():
+            return
+        alpha = min(0.97, (step + 1) / 6 * 0.97)
+        try:
+            self.top.attributes("-alpha", alpha)
+        except tk.TclError:
+            return
+        if step < 5:
+            self.top.after(14, lambda: self._fade(step + 1))
+
+    def hide(self):
+        top, self.top = self.top, None
+        if top is not None and top.winfo_exists():
+            top.destroy()
+
+    def _destroy(self, _event=None):
+        self._cancel()
+        self.hide()
+
+
+class CommandButton(tk.Canvas):
+    """图标动作按钮：切角矩形、呼吸流光，悬停显示名称。"""
+
+    def __init__(self, parent, text, command, *, icon="", primary=False,
+                 icon_only=False, tooltip=None, state="normal", font=(UI, 9),
+                 width=110, height=33, icon_size=13):
+        self.text = text
+        self.icon = icon
+        self.command = command
+        self.primary = primary
+        self.icon_only = icon_only
+        self.state = state
+        self.hot = False
+        self.focused = False
+        self.pressed = False
+        self.glow_phase = 0.0
+        self.base = parent.cget("bg")
+        self.face = tkfont.Font(parent, font=font)
+        self.icon_face = tkfont.Font(parent, font=(ICON, icon_size, "bold"))
+        super().__init__(parent, width=width, height=height, bg=self.base,
+                         borderwidth=0, highlightthickness=0, takefocus=True, cursor="hand2")
+        self.tooltip = Tooltip(self, tooltip or text)
+        self.bind("<Configure>", self.redraw)
+        self.bind("<Enter>", lambda _event: self._hover(True))
+        self.bind("<Leave>", lambda _event: self._hover(False))
+        self.bind("<FocusIn>", lambda _event: self._focus(True))
+        self.bind("<FocusOut>", lambda _event: self._focus(False))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<space>", lambda _event: self.invoke())
+        self.bind("<Return>", lambda _event: self.invoke())
+
+    def configure(self, cnf=None, **kwargs):
+        state = kwargs.pop("state", None)
+        if state is not None:
+            self.state = state
+            kwargs["takefocus"] = state != "disabled"
+        result = super().configure(cnf, **kwargs)
+        if state is not None:
+            self.redraw()
+        return result
+
+    config = configure
+
+    def set_glow(self, phase):
+        self.glow_phase = phase
+        if self.winfo_ismapped() and self.state != "disabled":
+            self.redraw()
+
+    def _hover(self, value):
+        self.hot = value
+        self.redraw()
+
+    def _focus(self, value):
+        self.focused = value
+        self.redraw()
+
+    def _press(self, _event):
+        self.pressed = True
+        self.redraw()
+
+    def _release(self, event):
+        self.pressed = False
+        inside = 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height()
+        self.redraw()
+        if inside:
+            self.invoke()
+
+    def redraw(self, _event=None):
+        self.delete("all")
+        width, height = self.winfo_width() - 1, self.winfo_height() - 1
+        if width < 8 or height < 8:
+            return
+        breath = 0.5 + 0.5 * math.sin(2 * math.pi * self.glow_phase)
+        if self.state == "disabled":
+            face, edge, icon_ink = PANEL, BORDER, DIM
+        elif self.primary:
+            face = mix(ACCENT_SOFT, ACCENT, 0.24 + 0.14 * breath) if (self.hot or self.pressed) else ACCENT_SOFT
+            edge = ACCENT if (self.hot or self.focused or self.pressed) else ACCENT_DEEP
+            icon_ink = mix(face, ACCENT, 0.62 + 0.30 * breath)
+        else:
+            face = mix(PANEL_HI, ACCENT, 0.10) if self.hot else PANEL
+            edge = ACCENT if (self.focused or self.hot) else BORDER
+            icon_ink = (mix(MUTED, ACCENT, 0.40 + 0.45 * breath) if self.hot
+                        else mix(MUTED, ACCENT, 0.08 + 0.16 * breath))
+        if self.pressed and self.state != "disabled":
+            face = mix(ACCENT_SOFT, ACCENT, 0.36)
+            edge = ACCENT
+            icon_ink = TEXT
+        chamfered_surface(self, width, height, 5, face, edge)
+        if self.state != "disabled":
+            if self.primary:
+                intensity = 0.48 + 0.32 * breath
+            elif self.hot or self.pressed or self.focused:
+                intensity = 0.70 + 0.28 * breath
+            else:
+                intensity = 0.24 + 0.18 * breath
+            paint_gradient(
+                self, 8, height - 2, width - 8, height - 1, vertical=False,
+                phase=self.glow_phase * 0.55, tag="sheen",
+                brightness=intensity, fade=face,
+            )
+        if self.icon_only:
+            self.create_text(width / 2, height / 2, text=self.icon, anchor="center",
+                             fill=icon_ink, font=self.icon_face)
+        else:
+            self.create_text(15, height / 2, text=self.icon, anchor="w",
+                             fill=icon_ink, font=self.icon_face)
+            text_x = 33 if self.icon else 15
+            self.create_text(text_x, height / 2, text=self.text, anchor="w",
+                             fill=TEXT, font=self.face)
+
+    def invoke(self):
+        if self.state != "disabled":
+            return self.command()
+
+
+class IconButton(tk.Canvas):
+    """圆形小按钮：用于输入框内嵌的发送键。"""
+
+    def __init__(self, parent, text, command, *, size=27, state="normal", tooltip=""):
+        self.text = text
+        self.command = command
+        self.state = state
+        self.hot = False
+        self.pressed = False
+        self.base = parent.cget("bg")
+        self.face = tkfont.Font(parent, font=(ICON, 13, "bold"))
+        super().__init__(parent, width=size, height=size, bg=self.base,
+                         borderwidth=0, highlightthickness=0, cursor="hand2",
+                         takefocus=False)
+        self.tooltip = Tooltip(self, tooltip or text)
+        self.bind("<Configure>", self.redraw)
+        self.bind("<Enter>", lambda _event: self._hover(True))
+        self.bind("<Leave>", lambda _event: self._hover(False))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def configure(self, cnf=None, **kwargs):
+        state = kwargs.pop("state", None)
+        if state is not None:
+            self.state = state
+        result = super().configure(cnf, **kwargs)
+        if state is not None:
+            self.redraw()
+        return result
+
+    config = configure
+
+    def _hover(self, value):
+        self.hot = value
+        self.redraw()
+
+    def _press(self, _event):
+        self.pressed = True
+        self.redraw()
+
+    def _release(self, event):
+        self.pressed = False
+        self.redraw()
+        if 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height():
+            self.invoke()
+
+    def redraw(self, _event=None):
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 8 or height < 8:
+            return
+        if self.state == "disabled":
+            ink = DIM
+        elif self.pressed:
+            ink = mix(ACCENT, TEXT, 0.45)
+        elif self.hot:
+            ink = TEXT
+        else:
+            ink = ACCENT
+        self.create_text(width / 2, height / 2, text=self.text,
+                         fill=ink, font=self.face)
+
+    def invoke(self):
+        if self.state != "disabled":
+            return self.command()
+
+
+class ThinScrollbar(tk.Canvas):
+    """细长流光滚动条：1px 轨道 + 4px 渐变滑块。"""
+
+    def __init__(self, parent, command, width=10):
+        super().__init__(parent, width=width, height=1, bg=parent.cget("bg"),
+                         borderwidth=0, highlightthickness=0, cursor="hand2")
+        self.command = command
+        self.first, self.last = 0.0, 1.0
+        self.hot = False
+        self.dragging = False
+        self.bind("<Configure>", lambda _event: self.redraw())
+        self.bind("<Enter>", lambda _event: self._hover(True))
+        self.bind("<Leave>", lambda _event: self._hover(False))
+        self.bind("<Button-1>", self._press)
+        self.bind("<B1-Motion>", self._jump)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def _hover(self, value):
+        self.hot = value
+        self.redraw()
+
+    def _press(self, event):
+        self.dragging = True
+        self._jump(event)
+
+    def _release(self, _event):
+        self.dragging = False
+        self.redraw()
+
+    def set(self, first, last):
+        self.first, self.last = float(first), float(last)
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 4 or height < 12:
+            return
+        bar = width - 3
+        self.create_line(bar, 2, bar, height - 2, fill=BORDER, width=1)
+        if self.last - self.first >= 0.999:
+            return
+        start = 2 + self.first * (height - 4)
+        end = max(start + 18, 2 + self.last * (height - 4))
+        end = min(end, height - 2)
+        active = self.hot or self.dragging
+        span = max(1, end - start)
+        for y in range(int(start), int(end)):
+            color = ramp((y - start) / span)
+            if not active:
+                color = mix(color, PANEL, 0.35)
+            self.create_rectangle(bar - 2, y, bar + 2, y + 1,
+                                  fill=color, outline="")
+        if active:
+            self.create_line(bar, start, bar, end, fill=mix(ACCENT, "#FFFFFF", 0.25),
+                             width=4, capstyle="round")
+
+    def _jump(self, event):
+        height = max(1, self.winfo_height())
+        span = min(1.0, max(0.05, self.last - self.first))
+        fraction = max(0.0, min(1.0 - span, event.y / height - span / 2))
+        self.command("moveto", fraction)
+
+
+class Notice:
+    """轻提示：挂在浮窗下方，3.6 秒后自动消失，不抢焦点。"""
+
+    def __init__(self, widget):
+        self.widget = widget
+        self.top = None
+
+    def show(self, text, level="info"):
+        self.close()
+        color = {"ok": OK, "info": ACCENT, "warn": WARN, "bad": BAD}.get(level, ACCENT)
+        top = tk.Toplevel(self.widget)
+        top.withdraw()
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.configure(bg=BORDER_HI)
+        shell = tk.Frame(top, bg=PANEL)
+        shell.pack(fill="both", expand=True, padx=1, pady=1)
+        row = tk.Frame(shell, bg=PANEL)
+        row.pack(fill="x", padx=(8, 13), pady=8)
+        tick = tk.Canvas(row, width=2, height=16, bg=PANEL, borderwidth=0,
+                         highlightthickness=0)
+        paint_gradient(tick, 0, 0, 2, 16, vertical=True)
+        tick.pack(side="left", pady=(1, 0))
+        dot = tk.Canvas(row, width=8, height=8, bg=PANEL, borderwidth=0, highlightthickness=0)
+        dot.pack(side="left", padx=(8, 0), pady=(2, 0))
+        dot.create_oval(1, 1, 7, 7, fill=color, outline="")
+        tk.Label(row, text=text, bg=PANEL, fg=TEXT, font=(UI, 9), anchor="w",
+                 justify="left", wraplength=420).pack(side="left", padx=(8, 0))
+        top.update_idletasks()
+        width, height = top.winfo_reqwidth(), top.winfo_reqheight()
+        try:
+            owner = window_rect(self.widget.winfo_toplevel())
+            x = owner[0] + (owner[2] - owner[0] - width) // 2
+            y = owner[3] + 8
+            bounds = monitor_bounds(x, y)
+            if y + height > bounds[3] - 4:
+                y = owner[1] - height - 8
+            x, y = clamp_window(x, y, width, height, bounds)
+            top.geometry(f"{width}x{height}")
+            top.attributes("-alpha", 0.0)
+            top.deiconify()
+            top.update_idletasks()
+            place_window(top, x, y, topmost=True)
+            round_window(top, 10)
+        except OSError:
+            top.destroy()
+            return
+        top.bind("<Button-1>", lambda _event: self.close())
+        self.top = top
+        self._fade(0)
+        top.after(3600, self.close)
+
+    def _fade(self, step):
+        if self.top is None or not self.top.winfo_exists():
+            return
+        try:
+            self.top.attributes("-alpha", min(0.97, (step + 1) / 6 * 0.97))
+        except tk.TclError:
+            return
+        if step < 5:
+            self.top.after(14, lambda: self._fade(step + 1))
+
+    def close(self):
+        top, self.top = self.top, None
+        if top is not None and top.winfo_exists():
+            top.destroy()
+
+
+class EdgeTab(tk.Toplevel):
+    """贴边收起后的信号呼吸灯：正常粉蓝紫，预警/异常显示信号色。"""
+
+    def __init__(self, parent, width, height, *, vertical=True, stops=None, command=None):
+        super().__init__(parent)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=BG)
+        self.width, self.height, self.vertical = width, height, vertical
+        self.stops = stops or (ACCENT_2, ACCENT, ACCENT_3)
+        self.canvas = tk.Canvas(self, width=width, height=height, bg=BG,
+                                borderwidth=0, highlightthickness=0)
+        self.canvas.pack()
+        self.phase = 0.0
+        self.job = None
+        self.canvas.bind("<Button-1>", lambda _event: command() if command else None)
+        self.bind("<Button-1>", lambda _event: command() if command else None)
+        self.bind("<Destroy>", self._stop, add="+")
+        self.paint()
+        self._animate()
+
+    def set_stops(self, stops):
+        self.stops = stops
+        self.paint()
+
+    def paint(self):
+        self.canvas.delete("all")
+        length = self.height if self.vertical else self.width
+        span = self.width if self.vertical else self.height
+        breath = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(2 * math.pi * self.phase))
+        for offset in range(length):
+            t = (offset / max(1, length - 1) + self.phase * 0.35) % 1.0
+            base = ramp(t, self.stops)
+            halo = mix(BG, base, 0.18 + 0.30 * breath)
+            core = mix(BG, base, 0.55 + 0.42 * breath)
+            shine = mix(base, "#FFFFFF", 0.18 * breath)
+            if self.vertical:
+                self.canvas.create_line(0, offset, span, offset, fill=halo)
+                self.canvas.create_line(span / 2 - 2, offset, span / 2 + 2, offset, fill=core)
+                self.canvas.create_line(span / 2 - 1, offset, span / 2 + 1, offset, fill=shine)
+            else:
+                self.canvas.create_line(offset, 0, offset, span, fill=halo)
+                self.canvas.create_line(offset, span / 2 - 2, offset, span / 2 + 2, fill=core)
+                self.canvas.create_line(offset, span / 2 - 1, offset, span / 2 + 1, fill=shine)
+
+    def _animate(self):
+        try:
+            if not self.winfo_exists():
+                return
+            self.phase = (self.phase + 0.014) % 1.0
+            self.paint()
+            self.job = self.after(80, self._animate)
+        except tk.TclError:
+            self.job = None
+
+    def _stop(self, _event=None):
+        if self.job is not None:
+            try:
+                self.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
 
 
 def dialog(parent, title):
@@ -117,18 +965,20 @@ def dialog(parent, title):
     window.overrideredirect(True)
     window.configure(bg=BORDER)
     window.attributes("-topmost", True)
-    window.attributes("-alpha", 0.96)
 
     shell = tk.Frame(window, bg=BG)
     shell.pack(fill="both", expand=True, padx=1, pady=1)
     header = tk.Frame(shell, bg=BG, cursor="fleur")
-    header.pack(fill="x", padx=18, pady=(12, 9))
-    heading = tk.Label(header, text=title, bg=BG, fg=TEXT, font=("Segoe UI", 13, "bold"),
+    header.pack(fill="x", padx=18, pady=(13, 10))
+    tick = tk.Canvas(header, width=3, height=16, bg=BG, borderwidth=0, highlightthickness=0)
+    paint_gradient(tick, 0, 0, 3, 16, vertical=True)
+    tick.pack(side="left", pady=(1, 0))
+    heading = tk.Label(header, text=title, bg=BG, fg=TEXT, font=(UI, 12, "bold"),
                        cursor="fleur")
-    heading.pack(side="left")
+    heading.pack(side="left", padx=(9, 0))
     Pill(header, "关闭", window.destroy).pack(side="right")
-    tk.Frame(shell, bg=BORDER, height=1).pack(fill="x", padx=18)
-    body = ttk.Frame(shell, padding=(18, 12, 18, 17))
+    GradientRule(shell, color=ACCENT, height=1).pack(fill="x", padx=18)
+    body = ttk.Frame(shell, padding=(18, 13, 18, 18))
     body.pack(fill="both", expand=True)
     anchor = None
 
@@ -168,104 +1018,10 @@ def dialog(parent, title):
         window.deiconify()
         window.update_idletasks()
         place_window(window, *clamp_window(x, y, width, height, bounds), topmost=True)
-        round_window(window, 16)
+        round_window(window, 14)
         window.focus_force()
 
-    window.bind("<Configure>", lambda event: round_window(window, 16) if event.widget == window else None)
+    window.bind("<Configure>", lambda event: round_window(window, 14) if event.widget == window else None)
     window.bind("<Escape>", lambda _event: window.destroy())
     window.after(0, show)
     return window, body
-
-
-def rounded_surface(canvas, width, height, radius, color, edge, **options):
-    return canvas.create_polygon(
-        radius, 1, width - radius, 1, width, 1, width, radius, width, height - 1,
-        width - radius, height - 1, radius, height - 1, 1, height - 1, 1, radius, 1, 1,
-        smooth=True, splinesteps=24, fill=color, outline=edge, **options,
-    )
-
-
-class Card(tk.Canvas):
-    def __init__(self, parent, inset=8):
-        super().__init__(parent, borderwidth=0, highlightthickness=0, bg=parent.cget("bg"), height=1)
-        self.inset = inset
-        self.content = tk.Frame(self, bg=SURFACE)
-        self.surface = self.create_window(inset, inset, anchor="nw", window=self.content)
-        self.bind("<Configure>", self._draw)
-    def fit(self, content_height):
-        self.configure(height=content_height + 2 * self.inset)
-        self.itemconfigure(self.surface, height=content_height)
-
-    def _draw(self, event):
-        self.delete("background")
-        self.itemconfigure(self.surface, width=max(1, event.width - 2 * self.inset))
-        radius = min(14, event.width // 2, event.height // 2)
-        shape = rounded_surface(self, event.width - 1, event.height - 1, radius, SURFACE, BORDER, tags="background")
-        self.tag_lower(shape)
-
-
-class Pill(tk.Canvas):
-    def __init__(self, parent, text, command, *, primary=False, state="normal", font=("Segoe UI", 9)):
-        self.text = text
-        self.command = command
-        self.primary = primary
-        self.state = state
-        self.hot = False
-        self.focused = False
-        self.face = tkfont.Font(parent, font=font)
-        super().__init__(parent, width=self.face.measure(text) + 22, height=max(26, self.face.metrics("linespace") + 10),
-                         highlightthickness=0, borderwidth=0,
-                         bg=BG if isinstance(parent, ttk.Frame) else parent.cget("bg"), takefocus=True)
-        self.bind("<Configure>", self.redraw)
-        self.bind("<Enter>", lambda _event: self._hover(True))
-        self.bind("<Leave>", lambda _event: self._hover(False))
-        self.bind("<FocusIn>", lambda _event: self._focus(True))
-        self.bind("<FocusOut>", lambda _event: self._focus(False))
-        self.bind("<ButtonRelease-1>", lambda event: self.invoke() if
-                  0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height() else None)
-        self.bind("<space>", lambda _event: self.invoke())
-        self.bind("<Return>", lambda _event: self.invoke())
-
-    def configure(self, cnf=None, **kwargs):
-        text = kwargs.pop("text", None)
-        state = kwargs.pop("state", None)
-        if text is not None:
-            self.text = text
-            kwargs["width"] = self.face.measure(text) + 22
-        if state is not None:
-            self.state = state
-            kwargs["takefocus"] = state != "disabled"
-        result = super().configure(cnf, **kwargs)
-        if text is not None or state is not None:
-            self.redraw()
-        return result
-
-    config = configure
-
-    def _hover(self, value):
-        self.hot = value
-        self.redraw()
-
-    def _focus(self, value):
-        self.focused = value
-        self.redraw()
-
-    def redraw(self, _event=None):
-        self.delete("all")
-        w, h = self.winfo_width() - 1, self.winfo_height() - 1
-        if w < 4 or h < 4:
-            return
-        radius = min(w, h) / 2
-        face = ACCENT if self.primary else SURFACE
-        ink = BG if self.primary else TEXT
-        edge = ACCENT if self.focused else BORDER
-        if self.state == "disabled":
-            face, ink = SURFACE, MUTED
-        elif self.hot:
-            face, ink = HOVER, TEXT
-        rounded_surface(self, w, h, radius, face, edge)
-        self.create_text(w / 2, h / 2, text=self.text, fill=ink, font=self.face)
-
-    def invoke(self):
-        if self.state != "disabled":
-            return self.command()

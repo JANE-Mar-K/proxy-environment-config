@@ -12,12 +12,12 @@ import urllib.request
 
 BASE = "sha256:d8d97e479cdc64f052f81f129362168717c59783ade8dcc1abd22e1cca8dbd7c"
 ORIGIN = "https://registry-1.docker.io/v2/library/node/"
-IMAGE = "clash-verge-environment:0.4.1"
+IMAGE = "clash-verge-environment:0.4.2"
 KIT = (
     "cli.mjs", "routing.js", "whitelist.txt", "stock.mjs", "prepare-stock.mjs",
     "render-stock.mjs", "chrome-bridge.py", "chrome-policy.py", "host-setup.py",
     "global_whitelist.py", "desktop_backend.py", "desktop_models.py", "hud.py", "hud_style.py", "hud_environment.py",
-    "install-desktop.py", "na-hud.pyw", "verge-hud.bat", "README.md",
+    "install-desktop.py", "na-hud.pyw", "verge-hud.bat", "startup_recovery.py", "README.md",
 )
 
 

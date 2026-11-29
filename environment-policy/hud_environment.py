@@ -1,4 +1,8 @@
-"""Compact controls for the local Verge environment."""
+"""Compact controls for the local Verge environment.
+
+Order on screen: observation (owned by hud.py) → commands → status → agent.
+Commands stay visible in compact mode; status and agent are detailed-only.
+"""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -11,10 +15,18 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from .hud_style import ACCENT, BG, BORDER, MUTED, SURFACE, Card, Pill, dialog
+from .hud_style import (
+    ACCENT, ACCENT_DEEP, BAD, BG, BORDER, BORDER_HI, DIM, ICON, MUTED, PANEL, TEXT, UI, WARN,
+    CommandButton, GradientRule, IconButton, Pill, SectionRule, ThinScrollbar, dialog,
+)
 
-MODES = {"rule": "规则", "global": "全局", "direct": "直连"}
 NEW_AGGREGATE = "aggregate/new"
+PLACEHOLDER = "Agent 的回答会显示在这里。"
+
+
+def _disp_width(text: str) -> int:
+    """列表对齐用：中文按 2 列计算。"""
+    return sum(2 if ord(ch) > 0x2E7F else 1 for ch in text)
 
 
 @lru_cache(maxsize=1)
@@ -51,6 +63,7 @@ def _request(action, body):
 class EnvironmentPane:
     def __init__(self, parent, monitor, *, bg, fg, muted, font):
         self.monitor = monitor
+        self.parent = parent
         self.detailed = None
         self.pending = set()
         self.queue = queue.SimpleQueue()
@@ -60,76 +73,263 @@ class EnvironmentPane:
         self.preferred = None
         self.settings_window = None
         self.whitelist_window = None
-        self.frame = tk.Frame(parent, bg=bg)
-        self.frame.pack(fill="x", before=monitor, pady=(0, 8))
+        self._message_level = None
+        self._message_job = None
+        self._default_message = "等待操作"
+        self._default_level = "ok"
+        self.glow_phase = 0.0
 
-        status = tk.Frame(self.frame, bg=bg, highlightbackground=BORDER, highlightthickness=1)
-        status.pack(fill="x")
-        self.summary = tk.Label(status, text="环境状态读取中…", bg=bg, fg=muted, font=font, anchor="w")
-        self.summary.pack(fill="x", padx=8, pady=(5, 4))
-        self.status_detail = tk.Frame(status, bg=bg)
-        self.detail_status = tk.Label(self.status_detail, bg=bg, fg=muted, font=font,
-                                      anchor="w", justify="left")
-        self.detail_status.pack(fill="x")
-        self.message = tk.Label(self.status_detail, bg=bg, fg=fg, font=font, anchor="w",
-                                 justify="left", wraplength=460, height=2, text=" ")
-        self.message.pack(fill="x", pady=(2, 0))
-        self.actions = actions = tk.Frame(self.frame, bg=bg)
-        for index, (title, command) in enumerate((
-            ("直连白名单", self.open_whitelist),
-            ("模型设置", self.open_model_settings),
-            ("检测出口", lambda: self._run("/egress", {})),
-            ("检查 Chrome 转发", lambda: self._run("/repair", {})),
-            ("刷新状态", self.refresh),
-            ("打开 Verge", lambda: self._run("/open", {})),
-        )):
-            actions.columnconfigure(index % 3, weight=1)
-            Pill(actions, title, command, font=font).grid(
-                row=index // 3, column=index % 3, sticky="ew", padx=(0, 5), pady=(0, 5),
-            )
-
+        self.actions = tk.Frame(parent, bg=bg)
+        self._build_commands(bg, font)
+        self.status = tk.Frame(parent, bg=bg)
+        self._build_status(bg, muted)
         self.chat = tk.Frame(parent, bg=bg)
+        self._build_chat(bg, fg, font)
+        self._pack_sections()
+
+        self.actions.after(1, self.refresh)
+        self.actions.after(100, self._drain)
+        self.actions.after(5000, self._tick)
+        self.actions.after(90, self._glow_tick)
+
+    # ------------------------------------------------------------ 构建
+    def _build_commands(self, bg, font):
+        grid = tk.Frame(self.actions, bg=bg)
+        grid.pack(fill="x", pady=(8, 0))
+        for column in range(6):
+            grid.columnconfigure(column, weight=1, uniform="command")
+        entries = (
+            ("打开 Verge", "↗", self.open_verge, True),
+            ("检测出口", "◎", lambda: self._run("/egress", {}), False),
+            ("检查 Chrome 转发", "⇄", lambda: self._run("/repair", {}), False),
+            ("直连白名单", "≡", self.open_whitelist, False),
+            ("模型设置", "⚙", self.open_model_settings, False),
+            ("刷新状态", "⟳", self.refresh, False),
+        )
+        self.buttons = []
+        for index, (title, icon, command, primary) in enumerate(entries):
+            button = CommandButton(
+                grid, title, command, icon=icon, primary=primary, icon_only=True,
+                tooltip=title, font=font, width=44, height=34, icon_size=14,
+            )
+            button.grid(row=0, column=index, sticky="ew", padx=(0, 5) if index < 5 else (0, 0))
+            self.buttons.append(button)
+
+    def _build_status(self, bg, muted):
+        bar = tk.Frame(self.status, bg=BORDER)
+        bar.pack(fill="x")
+        inner = tk.Frame(bar, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        row = tk.Frame(inner, bg=PANEL)
+        row.pack(fill="x", padx=10, pady=5)
+        tk.Label(row, text="ENV", bg=PANEL, fg=ACCENT,
+                 font=(UI, 7, "bold")).pack(side="left")
+        tk.Frame(row, bg=BORDER, width=1, height=12).pack(
+            side="left", fill="y", padx=8, pady=(2, 2))
+        self._message_dot = tk.Canvas(row, width=7, height=7, bg=PANEL,
+                                      borderwidth=0, highlightthickness=0)
+        self._message_dot.pack(side="left", padx=(0, 7), pady=(4, 0))
+        self._message_dot_id = self._message_dot.create_oval(
+            1, 1, 6, 6, fill=ACCENT, outline="")
+        self.message = tk.Label(row, text=self._default_message, bg=PANEL, fg=muted,
+                                font=(UI, 9), anchor="w")
+        self.message.pack(side="left")
+
+    def _build_chat(self, bg, fg, font):
+        SectionRule(self.chat, "本地助手", "AGENT", bg=bg).pack(fill="x", pady=(0, 5))
         ask = tk.Frame(self.chat, bg=bg)
         ask.pack(fill="x")
-        self.model = ttk.Combobox(ask, state="readonly", width=18, font=font)
-        self.model.pack(side="left")
-        self.model.bind("<<ComboboxSelected>>", lambda _event: setattr(self, "preferred", self.models.get(self.model.get())))
-        self.prompt = ttk.Entry(ask, font=font)
-        self.prompt.pack(side="left", padx=4, fill="x", expand=True)
-        self.prompt.bind("<Return>", lambda _event: self.send())
-        self.ask = Pill(ask, "提问", self.send, state="disabled", primary=True, font=font)
-        self.ask.pack(side="right")
-        answer_card = Card(self.chat)
-        answer_card.pack(fill="x", pady=(6, 0))
-        answer_row = answer_card.content
-        scroll = ttk.Scrollbar(answer_row)
-        self.answer = tk.Text(answer_row, height=5, width=1, wrap="word", font=font,
-                              bg=SURFACE, fg=fg, relief="flat", borderwidth=0, padx=9, pady=7,
-                              selectbackground=BORDER, highlightthickness=0,
-                              state="disabled", yscrollcommand=scroll.set)
-        scroll.config(command=self.answer.yview)
-        scroll.pack(side="right", fill="y")
-        self.answer.pack(side="left", fill="both", expand=True)
-        answer_card.fit(self.answer.winfo_reqheight())
-        self._show_answer("Agent 的回答会显示在这里。")
+        self.model_wrap = tk.Frame(ask, bg=bg)
+        self.model_wrap.pack(side="left")
+        self.model = ttk.Combobox(self.model_wrap, state="readonly", width=30,
+                                  font=font, style="Hud.TCombobox")
+        self.model.pack()
+        self.model.update_idletasks()
+        glyph_h = max(20, self.model.winfo_reqheight() + 2)
+        self.model_glyph = tk.Canvas(self.model_wrap, width=24, height=glyph_h, bg=PANEL,
+                                     borderwidth=0, highlightthickness=0, cursor="hand2")
+        self.model_glyph.place(relx=1.0, x=-2, rely=0.5, anchor="e")
+        try:
+            self.model_glyph.tkraise()
+        except tk.TclError:
+            pass
+        self._model_glyph_id = self.model_glyph.create_text(
+            12, glyph_h / 2, text="⌄", fill=ACCENT, font=(ICON, 12, "bold"))
+        self.model_glyph.bind("<Button-1>", self._post_models)
+        self.model_glyph.bind("<Enter>", lambda _event: self._glyph_hover(True))
+        self.model_glyph.bind("<Leave>", lambda _event: self._glyph_hover(False))
+        self.model.bind("<<ComboboxSelected>>", self._select_model)
+        self.model.bind("<FocusIn>", lambda _event: self.model.after_idle(
+            self._clear_model_selection))
+        self.model.bind("<ButtonRelease-1>", lambda _event: self.model.after_idle(
+            self._clear_model_selection))
 
-        self.frame.after(1, self.refresh)
-        self.frame.after(100, self._drain)
-        self.frame.after(5000, self._tick)
+        self.field = tk.Frame(ask, bg=BORDER)
+        self.field.pack(side="left", fill="x", expand=True, padx=7)
+        inner = tk.Frame(self.field, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        self.prompt = tk.Entry(inner, font=font, bg=PANEL, fg=fg, relief="flat",
+                               borderwidth=0, highlightthickness=0, insertbackground=ACCENT)
+        self.prompt.pack(fill="x", padx=(10, 40), pady=6)
+        self.prompt.bind("<Return>", lambda _event: self.send())
+        self.hint = tk.Label(inner, text="输入问题…", bg=PANEL, fg=DIM, font=font,
+                             cursor="xterm")
+        self.hint.place(x=10, y=6)
+        self.hint.bind("<Button-1>", lambda _event: self.prompt.focus_set())
+        self.prompt.bind("<FocusIn>", self._field_focus)
+        self.prompt.bind("<FocusOut>", self._field_blur)
+        self.prompt.bind("<KeyRelease>", lambda _event: self._show_hint())
+        self.field.bind("<Enter>", lambda _event: self._field_hover(True))
+        self.field.bind("<Leave>", lambda _event: self._field_hover(False))
+
+        self.ask = IconButton(inner, "↵", self.send, size=27, state="disabled",
+                              tooltip="发送（Enter）")
+        self.ask.place(relx=1.0, x=-4, rely=0.5, anchor="e")
+
+        self.console = tk.Frame(self.chat, bg=BORDER_HI)
+        self.console.pack(fill="x", pady=(8, 0))
+        shell = tk.Frame(self.console, bg=PANEL)
+        shell.pack(fill="both", expand=True, padx=1, pady=1)
+        head = tk.Frame(shell, bg=PANEL)
+        head.pack(fill="x", padx=11, pady=(7, 0))
+        tk.Label(head, text="OUTPUT // 输出", bg=PANEL, fg=DIM,
+                 font=(UI, 7, "bold")).pack(side="left")
+        self.output_state = tk.Label(head, text="● 待机", bg=PANEL, fg=DIM, font=(UI, 8))
+        self.output_state.pack(side="right")
+        GradientRule(shell, color=ACCENT, height=1, fade=PANEL).pack(
+            fill="x", padx=11, pady=(5, 0))
+        body = tk.Frame(shell, bg=PANEL)
+        body.pack(fill="both", expand=True, padx=11, pady=(7, 9))
+        self.answer = tk.Text(body, height=4, width=1, wrap="word", font=font,
+                              bg=PANEL, fg=fg, relief="flat", borderwidth=0, padx=0, pady=0,
+                              selectbackground="#232A52", selectforeground=TEXT,
+                              highlightthickness=0, state="disabled")
+        self.scroll = ThinScrollbar(body, command=self.answer.yview)
+        self.answer.configure(yscrollcommand=self.scroll.set)
+        self.scroll.pack(side="right", fill="y", padx=(8, 0))
+        self.answer.pack(side="left", fill="both", expand=True)
+        self._show_answer(PLACEHOLDER)
+
+    def _select_model(self, _event=None):
+        self.preferred = self.models.get(self.model.get())
+        self._clear_model_selection()
+
+    def _clear_model_selection(self):
+        try:
+            self.model.selection_clear()
+            self.model.icursor("end")
+        except tk.TclError:
+            pass
+
+    def _post_models(self, _event=None):
+        try:
+            self.model.tk.call("ttk::combobox::Post", str(self.model))
+        except tk.TclError:
+            self.model.focus_set()
+
+    def _glyph_hover(self, hot):
+        self.model_glyph.itemconfigure(self._model_glyph_id,
+                                       fill=TEXT if hot else ACCENT)
+
+    def _field_focus(self, _event=None):
+        self.field.configure(bg=ACCENT_DEEP)
+        self.hint.place_forget()
+
+    def _field_blur(self, _event=None):
+        self.field.configure(bg=BORDER)
+        self._show_hint()
+
+    def _field_hover(self, value):
+        if self.prompt.focus_get() != self.prompt:
+            self.field.configure(bg=BORDER_HI if value else BORDER)
+
+    def _show_hint(self):
+        if not self.prompt.get():
+            self.hint.place(x=10, y=6)
+        else:
+            self.hint.place_forget()
+
+    # ------------------------------------------------------------ 显示模式
+    def _pack_sections(self):
+        self.actions.pack(fill="x", after=self.monitor, pady=(8, 0))
+        self.status.pack(fill="x", after=self.actions, pady=(8, 0))
+        if self.detailed:
+            self.chat.pack(fill="x", after=self.status, pady=(9, 0))
+        else:
+            self.chat.pack_forget()
 
     def set_detailed(self, value):
         if self.detailed == value:
             return
         self.detailed = value
-        if value:
-            self.status_detail.pack(fill="x", padx=8, pady=(0, 6))
-            self.actions.pack(fill="x", pady=(6, 0))
-            self.chat.pack(fill="x", after=self.monitor, pady=(8, 0))
-        else:
-            self.status_detail.pack_forget()
-            self.actions.pack_forget()
-            self.chat.pack_forget()
+        self._pack_sections()
 
+    # ------------------------------------------------------------ 状态 / 反馈
+    def _paint_message(self, text, level="ok", temporary=False):
+        colors = {"ok": ACCENT, "info": ACCENT, "warn": WARN, "bad": BAD, "dim": DIM}
+        self.message.configure(text=text, fg=TEXT if temporary else MUTED)
+        self._message_dot.itemconfigure(self._message_dot_id,
+                                        fill=colors.get(level, ACCENT))
+
+    def _set_default(self, text, level="ok"):
+        self._default_message, self._default_level = text, level
+        if self._message_level is None:
+            self._paint_message(text, level, temporary=False)
+
+    def _notify(self, text, level="info"):
+        self._message_level = level
+        self._paint_message(text, level, temporary=True)
+        if self._message_job is not None:
+            try:
+                self.actions.after_cancel(self._message_job)
+            except tk.TclError:
+                pass
+        self._message_job = self.actions.after(8000, self._clear_message)
+
+    def _clear_message(self):
+        self._message_job = None
+        self._message_level = None
+        self._paint_message(self._default_message, self._default_level, temporary=False)
+
+    def _show_status(self, data):
+        s = data.get("status", {})
+        if not s:
+            self.models = {}
+            self.model.configure(values=[])
+            self.model.set("")
+            self._set_default(data.get("error") or "环境组件未就绪", "bad")
+            if "/chat" not in self.pending:
+                self._set_output("● 待机", DIM)
+            return
+        relay = bool(s.get("relay") and s.get("protected"))
+        ready = bool(s.get("ready"))
+        policy = bool(s.get("chrome_policy"))
+        if not relay:
+            self._set_default("Chrome 转发未就绪", "bad")
+        elif not ready:
+            self._set_default("白名单待激活", "warn")
+        elif not policy:
+            self._set_default("Chrome 代理策略未安装", "warn")
+        else:
+            self._set_default("等待操作", "ok")
+
+        self.options = data.get("models", {})
+        self.default = data.get("default")
+        self.models = {
+            self._model_label(name, model): name
+            for name, model in self.options.items() if model.get("ready")
+        }
+        self.model.configure(values=list(self.models))
+        choice = self.preferred or self.default
+        self.model.set(next(
+            (label for label, name in self.models.items() if name == choice),
+            next(iter(self.models), ""),
+        ))
+        if "/chat" not in self.pending:
+            self._set_output("● 就绪" if self.models else "● 待机",
+                             ACCENT if self.models else DIM)
+
+    # ------------------------------------------------------------ 动作
     def refresh(self):
         self._run("/status")
 
@@ -138,15 +338,39 @@ class EnvironmentPane:
 
     def _tick(self):
         self.refresh()
-        self.frame.after(5000, self._tick)
+        self.actions.after(5000, self._tick)
+
+    def _glow_tick(self):
+        try:
+            self.glow_phase = (self.glow_phase + 0.018) % 1.0
+            for button in self.buttons:
+                button.set_glow(self.glow_phase)
+            self.actions.after(90, self._glow_tick)
+        except tk.TclError:
+            pass
 
     def send(self):
         prompt = self.prompt.get().strip()
         model = self.models.get(self.model.get())
         if prompt and model and "/chat" not in self.pending:
             self._show_answer("模型正在响应…")
+            self._set_output("● 响应中", WARN)
+            self.console.configure(bg=ACCENT_DEEP)
             self.ask.configure(state="disabled")
             self._run("/chat", {"model": model, "prompt": prompt})
+
+    def _console_rest(self):
+        try:
+            self.console.configure(bg=BORDER_HI)
+        except tk.TclError:
+            pass
+
+    def _console_flash(self, color):
+        try:
+            self.console.configure(bg=color)
+        except tk.TclError:
+            return
+        self.actions.after(1100, self._console_rest)
 
     def _run(self, path, body=None):
         if path in self.pending:
@@ -163,10 +387,14 @@ class EnvironmentPane:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _set_output(self, text, color):
+        self.output_state.configure(text=text, fg=color)
+
     def _show_answer(self, value):
         self.answer.configure(state="normal")
         self.answer.delete("1.0", "end")
         self.answer.insert("1.0", value)
+        self.answer.configure(fg=DIM if value in (PLACEHOLDER, "模型正在响应…") else TEXT)
         self.answer.yview_moveto(0)
         self.answer.configure(state="disabled")
 
@@ -177,7 +405,14 @@ class EnvironmentPane:
             if path == "/status":
                 self._show_status(data)
             elif path == "/chat":
-                self._show_answer(data.get("answer") or data.get("error", "模型没有返回回答。"))
+                if data.get("answer"):
+                    self._show_answer(data["answer"])
+                    self._set_output("● 就绪", ACCENT)
+                    self._console_rest()
+                else:
+                    self._show_answer(data.get("error", "模型没有返回回答。"))
+                    self._set_output("● 失败", BAD)
+                    self._console_flash(BAD)
             elif path == "/settings":
                 if getattr(self, "settings_window", None) and self.settings_window.winfo_exists():
                     if data.get("error"):
@@ -187,70 +422,52 @@ class EnvironmentPane:
                         self.settings_window.destroy()
                 if data.get("selected"):
                     self.preferred = data["selected"]
-                    self.message.configure(text=data["message"])
+                    if not data.get("error"):
+                        self._notify(data.get("message", "已保存模型设置。"), "ok")
                     self.refresh()
             elif path in {"/whitelist", "/whitelist/save"}:
                 if self.whitelist_window is not None and self.whitelist_window.winfo_exists():
                     self._whitelist_result(path, data)
                 if path == "/whitelist/save" and not data.get("error"):
-                    self.message.configure(text=data["message"])
+                    self._notify(data["message"], "ok")
                     self.refresh()
             else:
-                value = data.get("error") or data.get("message")
-                if data.get("ip"):
-                    value = f"Chrome 路径出口 {data['ip']} · {data.get('location', '?')}"
-                self.message.configure(text=value or "操作完成。")
+                if data.get("error"):
+                    self._notify(data["error"], "bad")
+                elif data.get("ip"):
+                    self._notify(f"Chrome 路径出口 {data['ip']} · {data.get('location', '?')}", "ok")
+                else:
+                    self._notify(data.get("message") or "操作完成。", "ok")
                 if path == "/repair":
                     self.refresh()
             self.ask.configure(state="normal" if self.models and "/chat" not in self.pending else "disabled")
-        self.frame.after(100, self._drain)
-
-    def _show_status(self, data):
-        s = data.get("status", {})
-        if not s:
-            self.summary.configure(text="环境组件未就绪")
-            self.detail_status.configure(text=data.get("error", "暂无状态"))
-            self.models = {}
-            self.model.configure(values=[])
-            self.model.set("")
-            return
-        mode = MODES.get(s.get("mode"), "未知")
-        tun = "开启" if s.get("tun") else "未确认"
-        rules = "已加载" if s.get("ready") else "待激活"
-        relay = "就绪" if s.get("relay") and s.get("protected") else "未就绪"
-        managed = "已写入" if s.get("chrome_policy") else "未安装"
-        self.summary.configure(text=f"{mode} · TUN {tun} · Chrome 转发{relay}")
-        self.detail_status.configure(text=f"白名单 {rules}   Chrome 代理策略 {managed}")
-        self.options = data.get("models", {})
-        self.default = data.get("default")
-        self.models = {
-            self._model_label(name, model): name
-            for name, model in self.options.items() if model.get("ready")
-        }
-        self.model.configure(values=list(self.models))
-        choice = self.preferred or self.default
-        self.model.set(next(
-            (label for label, name in self.models.items() if name == choice),
-            next(iter(self.models), ""),
-        ))
+        self.actions.after(100, self._drain)
 
     @staticmethod
     def _model_label(name, entry):
         if entry["local"]:
-            return f"{entry['model']} · 本地"
-        if entry.get("aggregate"):
-            return f"{entry['model']} · {entry['base'].removeprefix('https://')}"
-        provider = {
-            "ds-chat": "DeepSeek", "ds-r1": "DeepSeek 推理", "qwen-plus": "通义千问",
-            "glm-4": "智谱", "kimi": "Kimi",
-        }.get(name, name)
-        return f"{provider} · 云端"
+            label = f"{entry['model']} · 本地"
+        elif entry.get("aggregate"):
+            base = entry['base'].removeprefix('https://').rstrip('/').split('/', 1)[0]
+            label = f"{entry['model']} · {base}"
+        else:
+            provider = {
+                "ds-chat": "DeepSeek", "ds-r1": "DeepSeek 推理", "qwen-plus": "通义千问",
+                "glm-4": "智谱", "kimi": "Kimi",
+            }.get(name, name)
+            label = f"{provider} · 云端"
+        return label if len(label) <= 30 else label[:29] + "…"
+
+    # ------------------------------------------------------------ 弹窗
+    def interaction_open(self):
+        return any(window is not None and window.winfo_exists()
+                   for window in (self.settings_window, self.whitelist_window))
 
     def open_model_settings(self):
         if self.settings_window is not None and self.settings_window.winfo_exists():
             self.settings_window.lift()
             return
-        window, form = dialog(self.frame, "Agent 模型设置")
+        window, form = dialog(self.parent, "Agent 模型设置")
         self.settings_window = window
         options = dict(self.options)
         options[NEW_AGGREGATE] = {"local": False, "aggregate": True, "model": "", "base": ""}
@@ -265,7 +482,8 @@ class EnvironmentPane:
         api_key = ttk.Entry(form, width=40, show="●")
         default = tk.BooleanVar(window)
         clear_key = tk.BooleanVar(window)
-        for label, widget in (("模型", pick), ("HTTPS API 地址", base_url), ("模型 ID", model_id), ("API Key", api_key)):
+        for label, widget in (("模型", pick), ("HTTPS API 地址", base_url),
+                              ("模型 ID", model_id), ("API Key", api_key)):
             ttk.Label(form, text=label, style="Form.TLabel").pack(anchor="w", pady=(3, 3))
             widget.pack(fill="x", pady=(0, 6))
         clear = ttk.Checkbutton(form, text="移除浮窗保存的 API Key", variable=clear_key)
@@ -300,27 +518,24 @@ class EnvironmentPane:
             self.settings_save.configure(state="disabled")
             self._run("/settings", {
                 "name": labels[pick.get()], "model_id": model_id.get().strip(),
-                "key": api_key.get().strip(), "make_default": default.get(), "clear_key": clear_key.get(),
-                "base_url": base_url.get().strip(),
+                "key": api_key.get().strip(), "make_default": default.get(),
+                "clear_key": clear_key.get(), "base_url": base_url.get().strip(),
             })
 
         self.settings_save = Pill(form, "保存并选择", save, primary=True)
         self.settings_save.pack(side="right")
         Pill(form, "取消", window.destroy).pack(side="right", padx=6)
         selected = self.models.get(self.model.get()) or self.default
-        pick.set(next((label for label, name in labels.items() if name == selected), next(iter(labels))))
+        pick.set(next((label for label, name in labels.items() if name == selected),
+                      next(iter(labels))))
         pick.bind("<<ComboboxSelected>>", update)
         update()
-
-    def interaction_open(self):
-        return any(window is not None and window.winfo_exists()
-                   for window in (self.settings_window, self.whitelist_window))
 
     def open_whitelist(self):
         if self.whitelist_window is not None and self.whitelist_window.winfo_exists():
             self.whitelist_window.lift()
             return
-        window, form = dialog(self.frame, "本机直连白名单")
+        window, form = dialog(self.parent, "本机直连白名单")
         self.whitelist_window = window
         ttk.Label(form, text="本机所有订阅共用，仅在规则模式放行。",
                   foreground=MUTED).pack(anchor="w", pady=(0, 12))
@@ -336,33 +551,44 @@ class EnvironmentPane:
         kind.pack(side="left")
         target = ttk.Entry(line, width=29)
         target.pack(side="left", fill="x", expand=True, padx=7)
-        body = tk.Frame(form, bg=BG)
+        header = tk.Frame(form, bg=BG)
+        header.pack(fill="x", pady=(0, 5))
+        tk.Label(header, text="类型", bg=BG, fg=DIM, font=(UI, 8, "bold")).pack(
+            side="left", padx=(4, 0))
+        tk.Label(header, text="地址", bg=BG, fg=DIM, font=(UI, 8, "bold")).pack(
+            side="left", padx=(54, 0))
+        body = tk.Frame(form, bg=BORDER_HI)
         body.pack(fill="both", expand=True)
-        tree = ttk.Treeview(body, columns=("kind", "target"), show="headings", selectmode="browse", height=9)
-        tree.heading("kind", text="类型")
-        tree.heading("target", text="地址")
-        tree.column("kind", width=100, stretch=False)
-        tree.column("target", width=340)
-        scroll = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scroll.set)
-        tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        inner = tk.Frame(body, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        items = tk.Listbox(
+            inner, height=9, width=1, bg=PANEL, fg=TEXT, selectbackground="#232A52",
+            selectforeground=TEXT, activestyle="none", highlightthickness=0,
+            borderwidth=0, relief="flat", exportselection=False,
+            font=("Cascadia Mono", 9),
+        )
+        scroll = ThinScrollbar(inner, command=items.yview)
+        items.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y", padx=(6, 3), pady=3)
+        items.pack(side="left", fill="both", expand=True, padx=(3, 0), pady=3)
         footer = tk.Frame(form, bg=BG)
         footer.pack(fill="x", pady=(10, 0))
         status = tk.StringVar(window, "正在读取白名单…")
-        ttk.Label(form, textvariable=status, wraplength=500, foreground=ACCENT).pack(anchor="w", pady=(8, 0))
+        ttk.Label(form, textvariable=status, wraplength=500, foreground=ACCENT).pack(
+            anchor="w", pady=(8, 0))
 
         def redraw(select=None):
-            tree.delete(*tree.get_children())
-            for index, (code, value) in enumerate(self._rows):
+            items.delete(0, "end")
+            for code, value in self._rows:
                 display = value.split("/", 1)[0] if code.startswith("IP-") else value
-                tree.insert("", "end", iid=str(index), values=(names[code], display))
+                pad = max(1, 11 - _disp_width(names[code]))
+                items.insert("end", f"{names[code]}{' ' * pad}{display}")
             if select is not None:
-                tree.selection_set(str(select))
-                tree.see(str(select))
+                items.selection_set(select)
+                items.see(select)
 
         def edit(update=False):
-            chosen = tree.selection()
+            chosen = items.curselection()
             if update and not chosen:
                 status.set("请先选中一条规则。")
                 return
@@ -381,7 +607,7 @@ class EnvironmentPane:
             status.set("待保存")
 
         def select_row(_event=None):
-            selection = tree.selection()
+            selection = items.curselection()
             if selection:
                 code, value = self._rows[int(selection[0])]
                 kind.set(names[code])
@@ -389,7 +615,7 @@ class EnvironmentPane:
                 target.insert(0, value.split("/", 1)[0] if code.startswith("IP-") else value)
 
         def remove():
-            selection = tree.selection()
+            selection = items.curselection()
             if selection:
                 self._rows.pop(int(selection[0]))
                 redraw()
@@ -423,6 +649,6 @@ class EnvironmentPane:
             disabled(bool(error and path == "/whitelist"))
 
         self._whitelist_result = received
-        tree.bind("<<TreeviewSelect>>", select_row)
+        items.bind("<<ListboxSelect>>", select_row)
         disabled(True)
         self._run("/whitelist")

@@ -17,7 +17,7 @@ for name in ("hud_style", "hud_environment", "hud"):
     spec.loader.exec_module(module)
 
 from agent.hud import Hud
-from agent.hud_style import clamp_window, window_rect
+from agent.hud_style import EdgeTab, clamp_window, window_rect
 from agent import hud_environment
 
 
@@ -43,6 +43,30 @@ def verify(hud):
     pane = hud.environment
     tick(root, 0.25)
     assert pane.chat.winfo_viewable()
+    assert [button.text for button in pane.buttons] == [
+        "打开 Verge", "检测出口", "检查 Chrome 转发",
+        "直连白名单", "模型设置", "刷新状态",
+    ]
+    assert (hud.grid.winfo_rooty() < pane.actions.winfo_rooty()
+            < pane.status.winfo_rooty() < pane.chat.winfo_rooty())
+    assert len({button.winfo_rooty() for button in pane.buttons}) == 1
+    assert pane.status.winfo_height() < 50
+    assert hud.mode_chip.winfo_viewable()
+    assert pane.glow_phase > 0
+    pane.model.selection_range(0, "end")
+    pane._clear_model_selection()
+    root.update()
+    assert not pane.model.selection_present()
+    pane._post_models()
+    root.update()
+    popdown = pane.model.tk.call("ttk::combobox::PopdownWindow", str(pane.model))
+    assert pane.model.tk.call("winfo", "ismapped", popdown)
+    pane.model.tk.call("ttk::combobox::Unpost", str(pane.model))
+    button = pane.buttons[1]
+    button.tooltip.show()
+    tick(root, 0.1)
+    assert button.tooltip.top is not None and button.tooltip.top.winfo_viewable()
+    button.tooltip.hide()
     pane.prompt.insert(0, "fixture")
     pane.send()
     tick(root, 0.25)
@@ -52,7 +76,12 @@ def verify(hud):
 
     hud._toggle_detail()
     root.update()
-    assert not pane.chat.winfo_viewable() and not pane.actions.winfo_viewable()
+    assert not pane.chat.winfo_viewable()
+    assert pane.actions.winfo_viewable() and pane.status.winfo_viewable()
+    assert hud.grid.winfo_rooty() < pane.actions.winfo_rooty() < pane.status.winfo_rooty()
+    pane._notify("精简模式下的操作反馈", "ok")
+    tick(root, 0.1)
+    assert pane.message.cget("text") == "精简模式下的操作反馈"
     hud._toggle_detail()
     root.update()
     assert pane.answer.dlineinfo("1.0") and pane.answer.get("1.0", "end-1c") == "A visible test reply."
@@ -87,7 +116,7 @@ def verify(hud):
     root.winfo_pointerxy = lambda: (left + 8, bottom - 8)
     hud._wake_until = 0
     tick(root, 1.1)
-    assert hud.collapsed
+    assert hud.collapsed and isinstance(hud._tab, EdgeTab)
     tx, ty, tr, tb = window_rect(hud._tab)
     assert tr == right and ty > top and tb <= bottom, (tx, ty, tr, tb)
     root.winfo_pointerxy = lambda: ((tx + tr) // 2, (ty + tb) // 2)
@@ -105,4 +134,5 @@ if __name__ == "__main__":
             verify(hud)
         finally:
             hud.close()
-    print("Rendered reply, view modes, menu placement, frameless dialogs, drag, and edge-tab recovery verified.")
+    print("Rendered reply, layout order, compact controls, view modes, menu placement, "
+          "frameless dialogs, drag, and edge-tab recovery verified.")

@@ -9,26 +9,25 @@ from tkinter import font as tkfont
 
 from .hud_environment import EnvironmentPane
 from .hud_style import (
-    ACCENT, BG, BORDER, HOVER, MUTED, TEXT, clamp_window, configure_theme, monitor_bounds,
-    place_window, round_window, window_handle, window_rect,
+    ACCENT, ACCENT_2, ACCENT_3, BAD, BG, BORDER, DIM, INFO, LEAK, MUTED, PANEL, PANEL_HI, TEXT,
+    UI, WARN, EdgeTab, GradientRule, ModeChip, StatusChip, StatusRail, clamp_window,
+    configure_theme, monitor_bounds, place_window, round_window, window_handle, window_rect,
 )
 from .obs.rules import short_label
 from .obs.sampler import fmt_bps
 
 FG = TEXT
-DIM = "#a1a1a1"
 KEY = MUTED
-SEP = BORDER
-MENU_BG = BG
-MENU_HL = HOVER
+MENU_BG = PANEL
+MENU_HL = PANEL_HI
 MENU_BORDER = BORDER
 
 LEVEL_COLOR = {
-    "ok": "#4ade80",
-    "info": "#8b8b93",
-    "warn": "#fbbf24",
-    "bad": "#f87171",
-    "leak": "#ff3b5c",
+    "ok": ACCENT,
+    "info": INFO,
+    "warn": WARN,
+    "bad": BAD,
+    "leak": LEAK,
 }
 LEVEL_ICON = {"ok": "✓", "warn": "⚠", "bad": "✕", "leak": "✕", "info": "○"}
 
@@ -37,19 +36,19 @@ FONT_CANDIDATES = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New"]
 # ---------------------------------------------------------------- 尺寸
 COL_KEY_W = 46
 COL_VAL_W = 198
-COL_GAP = 10
+COL_GAP = 18
 MAX_ROWS = 8
-MIN_WIDTH = 470
+MIN_WIDTH = 560
 
 DOCK_SNAP = 26
-TAB_THICKNESS = 12
-TAB_LENGTH = 78
+TAB_THICKNESS = 14
+TAB_LENGTH = 96
 HIT_MARGIN = 5          # 悬停判定的外扩像素
 COLLAPSE_DELAY = 0.65
 POLL_MS = 160
 
 FS_SMALL = 9
-FS_TIME = 13
+FS_TIME = 15
 
 # Win32
 GWL_EXSTYLE = -20
@@ -81,7 +80,7 @@ def _disp_width(s: str) -> int:
     return w
 
 
-def _fit(s: str, limit: int = 26) -> str:
+def _fit(s: str, limit: int = 28) -> str:
     """把过长的值截断，保证不会顶出窗口右边。"""
     s = str(s)
     if _disp_width(s) <= limit:
@@ -107,6 +106,14 @@ def _flag(cc: str | None) -> str:
         return ""
 
 
+_EMPTY_VALUES = {"-", "探测中…", "未取得", "待测"}
+
+
+def _value_ink(value: str) -> str:
+    """占位值降为 DIM，避免空行比真实数据更抢眼。"""
+    return TEXT if value and value not in _EMPTY_VALUES else DIM
+
+
 class Hud:
     def __init__(self, sampler, store=None, alpha: float = 0.92,
                  detailed: bool = False, auto_hide: bool = True, activation=None):
@@ -122,6 +129,7 @@ class Hud:
         self._dragging = False
         self._click_through = False
         self._menu_win: tk.Toplevel | None = None
+        self._level = "ok"
 
         self._x = 0
         self._y = 0
@@ -141,6 +149,8 @@ class Hud:
         configure_theme(self.root)
 
         self.font = _pick_font(self.root)
+        self.val_w = max(COL_VAL_W, tkfont.Font(
+            root=self.root, font=(self.font, FS_SMALL)).measure("0" * 28) + 10)
         self._build()
         self.root.update_idletasks()
         self._restore_pos()
@@ -166,61 +176,77 @@ class Hud:
         inner = tk.Frame(self.outer, bg=BG)
         inner.pack(fill="both", expand=True, padx=1, pady=1)
 
-        # 左侧状态色条
-        self.bar = tk.Frame(inner, bg=LEVEL_COLOR["ok"], width=3)
-        self.bar.pack(side="left", fill="y")
+        # 左侧信号呼吸灯条
+        self.rail = StatusRail(inner, width=3)
+        self.rail.pack(side="left", fill="y")
 
         body = tk.Frame(inner, bg=BG)
-        body.pack(side="left", fill="both", expand=True, padx=(12, 12), pady=(11, 10))
+        body.pack(side="left", fill="both", expand=True, padx=(13, 13), pady=(10, 10))
         self.body = body
 
-        # ---- 表头：时间靠左、判定靠右，各占满整行，避免右侧被裁
+        # ---- 标题：时间 + 本地标记 + 模式胶囊 + 判定
         self.header = tk.Frame(body, bg=BG, cursor="fleur")
-        self.header.pack(fill="x", pady=(0, 5))
-
-        self.lbl_time = tk.Label(self.header, text="--:--:--", bg=BG, fg=FG,
-                                 font=(self.font, FS_TIME, "bold"), anchor="w")
+        self.header.pack(fill="x", pady=(0, 7))
+        left = tk.Frame(self.header, bg=BG, cursor="fleur")
+        left.pack(side="left")
+        self.lbl_time = tk.Label(left, text="--:--:--", bg=BG, fg=TEXT,
+                                 font=(self.font, FS_TIME, "bold"), anchor="w", cursor="fleur")
         self.lbl_time.pack(side="left")
+        tk.Label(left, text="LOCAL", bg=BG, fg=DIM, font=(UI, 7, "bold"),
+                 cursor="fleur").pack(side="left", padx=(10, 0), pady=(5, 0))
+        self.mode_chip = ModeChip(left)
+        self.mode_chip.pack(side="left", padx=(10, 0), pady=(2, 0))
 
-        self.lbl_verdict = tk.Label(self.header, text="…", bg=BG, fg=LEVEL_COLOR["ok"],
-                                    font=(self.font, FS_SMALL, "bold"), anchor="e")
-        self.lbl_verdict.pack(side="right")
+        self.verdict = StatusChip(self.header)
+        self.verdict.pack(side="right")
+        self.rule = GradientRule(body, color=LEVEL_COLOR["ok"], height=2)
+        self.rule.pack(fill="x", pady=(0, 9))
 
-        self.sep1 = tk.Frame(body, bg=SEP, height=1)
-        self.sep1.pack(fill="x", pady=(0, 5))
-
+        # ---- 观测网格
         self.grid = tk.Frame(body, bg=BG)
         self.grid.pack(fill="both", expand=True)
-        for col, w in ((0, COL_KEY_W), (1, COL_VAL_W), (2, COL_GAP),
-                       (3, COL_KEY_W), (4, COL_VAL_W)):
+        for col, w in ((0, COL_KEY_W), (1, self.val_w), (3, COL_KEY_W), (4, self.val_w)):
             self.grid.columnconfigure(col, minsize=w)
+        self.grid.columnconfigure(2, minsize=COL_GAP)
 
-        # ---- 第 0 行：列标题
-        self.lbl_h1 = tk.Label(self.grid, text="外部观测", bg=BG, fg=KEY,
-                               font=(self.font, FS_SMALL, "bold"), anchor="w")
-        self.lbl_h1.grid(row=0, column=0, columnspan=2, sticky="w")
+        head_external = tk.Frame(self.grid, bg=BG)
+        head_external.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        tk.Label(head_external, text="外部观测", bg=BG, fg=MUTED,
+                 font=(UI, 8, "bold")).pack(side="left")
+        tk.Label(head_external, text="EXT", bg=BG, fg=DIM,
+                 font=(UI, 7, "bold")).pack(side="left", padx=(6, 0), pady=(1, 0))
 
-        self.lbl_h2 = tk.Label(self.grid, text="内部观测", bg=BG, fg=KEY,
-                               font=(self.font, FS_SMALL, "bold"), anchor="w")
-        self.lbl_h2.grid(row=0, column=3, columnspan=2, sticky="w")
+        head_internal = tk.Frame(self.grid, bg=BG)
+        head_internal.grid(row=0, column=3, columnspan=2, sticky="w", pady=(0, 4))
+        tk.Label(head_internal, text="内部观测", bg=BG, fg=MUTED,
+                 font=(UI, 8, "bold")).pack(side="left")
+        tk.Label(head_internal, text="INT", bg=BG, fg=DIM,
+                 font=(UI, 7, "bold")).pack(side="left", padx=(6, 0), pady=(1, 0))
+
+        self.divider = tk.Frame(self.grid, bg=BORDER, width=1)
+        self.divider.grid(row=0, column=2, rowspan=MAX_ROWS + 1, sticky="ns", pady=(1, 1))
 
         # ---- 数据行（建满，按需显示）
         self.rows: list[dict] = []
         for i in range(MAX_ROWS):
             r = 1 + i
-            ek = tk.Label(self.grid, text="", bg=BG, fg=DIM, font=(self.font, FS_SMALL), anchor="w")
-            ek.grid(row=r, column=0, sticky="w", pady=1)
-            ev = tk.Label(self.grid, text="", bg=BG, fg=FG, font=(self.font, FS_SMALL), anchor="w")
-            ev.grid(row=r, column=1, sticky="w", pady=1)
-            ik = tk.Label(self.grid, text="", bg=BG, fg=DIM, font=(self.font, FS_SMALL), anchor="w")
-            ik.grid(row=r, column=3, sticky="w", pady=1)
-            iv = tk.Label(self.grid, text="", bg=BG, fg=FG, font=(self.font, FS_SMALL), anchor="w")
-            iv.grid(row=r, column=4, sticky="w", pady=1)
+            ek = tk.Label(self.grid, text="", bg=BG, fg=MUTED,
+                          font=(self.font, FS_SMALL), anchor="w")
+            ek.grid(row=r, column=0, sticky="w")
+            ev = tk.Label(self.grid, text="", bg=BG, fg=FG,
+                          font=(self.font, FS_SMALL), anchor="w")
+            ev.grid(row=r, column=1, sticky="w")
+            ik = tk.Label(self.grid, text="", bg=BG, fg=MUTED,
+                          font=(self.font, FS_SMALL), anchor="w")
+            ik.grid(row=r, column=3, sticky="w")
+            iv = tk.Label(self.grid, text="", bg=BG, fg=FG,
+                          font=(self.font, FS_SMALL), anchor="w")
+            iv.grid(row=r, column=4, sticky="w")
             self.rows.append({"ek": ek, "ev": ev, "ik": ik, "iv": iv, "shown": True})
 
         self.environment = EnvironmentPane(
             body, self.grid, bg=BG, fg=FG, muted=KEY,
-            font=("Segoe UI", FS_SMALL),
+            font=(UI, FS_SMALL),
         )
 
     def _visible_rows(self) -> int:
@@ -248,11 +274,11 @@ class Hud:
             req_w = max(self.grid.winfo_reqwidth(), self.body.winfo_reqwidth())
             need = self.body.winfo_reqheight()
         except Exception:
-            req_w = COL_KEY_W * 2 + COL_VAL_W * 2 + COL_GAP
+            req_w = COL_KEY_W * 2 + self.val_w * 2 + COL_GAP
             need = 26 + 9 + 17 + n * 24
 
-        self._w = max(MIN_WIDTH, req_w + 30)
-        self._h = max(120, need + 18)
+        self._w = max(MIN_WIDTH, req_w + 34)
+        self._h = max(120, need + 24)
         self._apply_size()
 
     # ------------------------------------------------------------ 窗口句柄
@@ -319,7 +345,8 @@ class Hud:
         if not self.collapsed:
             return
         self.collapsed = False
-        self._tab.destroy()
+        if self._tab is not None:
+            self._tab.destroy()
         self._tab = None
         self._idle_since = None
         self.root.deiconify()
@@ -338,26 +365,30 @@ class Hud:
         y = min(max(self._y + (self._h - height) // 2, top), bottom - height)
         x = {"left": left, "right": right - width}.get(self.dock, x)
         y = {"top": top, "bottom": bottom - height}.get(self.dock, y)
-        tab = tk.Toplevel(self.root)
-        tab.withdraw()
-        tab.overrideredirect(True)
-        tab.attributes("-topmost", True)
-        tab.attributes("-alpha", 0.88)
-        tab.configure(bg=ACCENT)
-        tab.geometry(f"{width}x{height}")
+        stops = self._tab_stops()
+        tab = EdgeTab(self.root, width, height, vertical=vertical,
+                      stops=stops, command=self._expand)
         tab.deiconify()
         tab.update_idletasks()
         try:
             place_window(tab, x, y, topmost=True)
-            round_window(tab, 6)
         except OSError:
             tab.destroy()
             self._idle_since = None
             return
-        tab.bind("<Button-1>", lambda _event: self._expand())
         self._tab = tab
         self.collapsed = True
         self.root.withdraw()
+
+    def _tab_stops(self):
+        level = getattr(self, "_level", "ok")
+        if level == "warn":
+            return (WARN, "#FFB25E", WARN)
+        if level in {"bad", "leak"}:
+            return (BAD, LEAK, BAD)
+        if level == "info":
+            return (MUTED, INFO, MUTED)
+        return (ACCENT_2, ACCENT, ACCENT_3)
 
     def _hit_area(self):
         if self.collapsed:
@@ -490,26 +521,25 @@ class Hud:
         top.overrideredirect(True)
         top.attributes("-topmost", True)
         top.configure(bg=MENU_BORDER)
-        top.attributes("-alpha", 0.96)
         self._menu_win = top
 
         inner = tk.Frame(top, bg=MENU_BG)
-        inner.pack(fill="both", expand=True, padx=1, pady=5)
+        inner.pack(fill="both", expand=True, padx=1, pady=6)
 
         for it in items:
             if it is None:
-                tk.Frame(inner, bg=MENU_BORDER, height=1).pack(fill="x", pady=3)
+                tk.Frame(inner, bg=MENU_BORDER, height=1).pack(fill="x", pady=4)
                 continue
             label, cmd = it
-            row = tk.Label(inner, text=label, bg=MENU_BG, fg=FG,
-                           font=(self.font, 9), anchor="w", padx=14, pady=5)
+            row = tk.Label(inner, text=label, bg=MENU_BG, fg=FG, cursor="hand2",
+                           font=(UI, 9), anchor="w", padx=15, pady=6)
             row.pack(fill="x")
 
             def enter(e, w=row):
-                w.configure(bg=MENU_HL)
+                w.configure(bg=MENU_HL, fg=ACCENT)
 
             def leave(e, w=row):
-                w.configure(bg=MENU_BG)
+                w.configure(bg=MENU_BG, fg=FG)
 
             def click(e, c=cmd):
                 self._close_menu()
@@ -526,7 +556,7 @@ class Hud:
         top.deiconify()
         top.update_idletasks()
         place_window(top, px, py, topmost=True)
-        round_window(top, 12)
+        round_window(top, 11)
         top.bind("<Button-1>", lambda _event: self._close_menu())
         top.bind("<Escape>", lambda _event: self._close_menu())
         top.bind("<FocusOut>", lambda event: self._close_menu() if event.widget == top else None)
@@ -590,7 +620,7 @@ class Hud:
         org = ext.get("asn") or ext.get("isp") or ""
         org = _short_isp(org)
         if self.detailed:
-            cells.append(("归属", _ellipsis(org, 18) if org else "-"))
+            cells.append(("归属", _fit(org, 28) if org else "-"))
 
         dcc = (ext.get("dns_cc") or "").upper()
         d_isp = _short_isp(ext.get("dns_isp") or "")
@@ -606,7 +636,7 @@ class Hud:
             cells.append(("DNS", "探测中…" if not ext else "未取得"))
 
         if self.detailed and dip:
-            cells.append(("DNS IP", _ellipsis(dip, 18)))
+            cells.append(("DNS IP", _fit(dip, 28)))
 
         wok = ext.get("web_ok")
         if wok == 1:
@@ -620,7 +650,7 @@ class Hud:
         cells.append(("IPv6", "无全局地址" if not v6 else f"{v6} 个全局地址"))
 
         if self.detailed and ext.get("city"):
-            cells.append(("城市", _ellipsis(ext.get("city"), 18)))
+            cells.append(("城市", _fit(ext.get("city"), 28)))
         return cells
 
     def _int_cells(self, s: dict) -> list[tuple[str, str]]:
@@ -633,7 +663,7 @@ class Hud:
             mode = (intl.get("mode") or "?").upper()
             cells.append(("模式", f"{mode}·{'TUN' if intl.get('tun') else 'SYS'}"))
 
-        cells.append(("节点", _ellipsis(intl.get("node") or "-", 20)))
+        cells.append(("节点", _fit(intl.get("node") or "-", 28)))
 
         d = intl.get("direct_conns") or 0
         p = intl.get("proxy_conns") or 0
@@ -654,14 +684,29 @@ class Hud:
         v = s.get("verdict") or {}
         level = v.get("level", "ok")
         color = LEVEL_COLOR.get(level, LEVEL_COLOR["ok"])
+        self._level = level
+        self._level_color = color
+        if self.collapsed and self._tab is not None:
+            try:
+                self._tab.set_stops(self._tab_stops())
+            except (AttributeError, tk.TclError):
+                pass
 
-        self.bar.configure(bg=color)
+        self.rail.set_color(color, level == "ok")
+        self.rule.set_color(color)
         self.lbl_time.configure(text=time.strftime("%H:%M:%S"))
+
+        intl_state = s.get("intl") or {}
+        client = bool(intl_state.get("client_ok"))
+        mode = (intl_state.get("mode") or "").lower()
+        mode_label = {"rule": "规则", "global": "全局", "direct": "直连"}.get(
+            mode, "离线" if not client else "未知")
+        self.mode_chip.set_state(mode_label, ACCENT if client else MUTED)
 
         txt = f"{LEVEL_ICON.get(level, '')} {short_label(v.get('code'), level)}".strip()
         if level != "ok" and v.get("code"):
             txt += f" · {v['code']}"
-        self.lbl_verdict.configure(text=txt, fg=color)
+        self.verdict.set_state(color, txt)
 
         ext = self._ext_cells(s)
         intl = self._int_cells(s)
@@ -670,9 +715,9 @@ class Hud:
             e = ext[i] if i < len(ext) else ("", "")
             n = intl[i] if i < len(intl) else ("", "")
             rr["ek"].configure(text=e[0])
-            rr["ev"].configure(text=_fit(e[1]), fg=FG if e[1] else DIM)
+            rr["ev"].configure(text=_fit(e[1]), fg=_value_ink(e[1]))
             rr["ik"].configure(text=n[0])
-            rr["iv"].configure(text=_fit(n[1]), fg=FG if n[1] else DIM)
+            rr["iv"].configure(text=_fit(n[1]), fg=_value_ink(n[1]))
 
         # 关键项着色
         if (s.get("intl") or {}).get("client_ok") and (s.get("intl") or {}).get("tun") == 0:

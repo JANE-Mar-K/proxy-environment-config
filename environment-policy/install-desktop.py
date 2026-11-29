@@ -20,7 +20,7 @@ def install(agent, state):
             shutil.copyfile(module, target)
     for name in ("hud.py", "hud_environment.py", "hud_style.py"):
         shutil.copyfile(HERE / name, source / name)
-    for name in ("desktop_backend.py", "desktop_models.py", "global_whitelist.py"):
+    for name in ("desktop_backend.py", "desktop_models.py", "global_whitelist.py", "startup_recovery.py"):
         shutil.copyfile(HERE / name, state / name)
     for name in ("na-hud.pyw", "verge-hud.bat"):
         shutil.copyfile(HERE / name, agent / name)
