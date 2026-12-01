@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import time
 
 from .. import probe
@@ -22,9 +23,11 @@ class ExternalObserver:
         self.last: dict = {}
 
     def collect(self, force: bool = False) -> dict:
-        e = probe.egress_ip(timeout=self.s.timeout)
-        d = probe.dns_resolver(timeout=self.s.timeout)
-        w = self._web_check()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            egress = pool.submit(probe.egress_ip, timeout=self.s.timeout)
+            dns = pool.submit(probe.dns_resolver, timeout=self.s.timeout)
+            web = pool.submit(self._web_check)
+            e, d, w = egress.result(), dns.result(), web.result()
 
         row = {
             "ts": time.time(),

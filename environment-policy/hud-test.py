@@ -27,7 +27,12 @@ def mock_request(action, body):
         return {"answer": "A visible test reply."}
     if action == "/whitelist":
         return {"entries": [("DOMAIN", "fixture.invalid")]}
-    return {"status": {"mode": "rule", "tun": True, "relay": True, "protected": True, "ready": True},
+    if action == "/leaks":
+        return {"ts": 1, "dns": {"resolvers": [{"ip": "8.8.8.8", "geo": "United States", "country": "US"}],
+                                 "expected": ["US"], "unexpected": False, "matched": True, "completed": 3},
+                "webrtc": {"public_udp": ["8.8.4.4"], "complete": True, "errors": []}}
+    return {"status": {"mode": "rule", "tun": True, "relay": True, "protected": True, "ready": True,
+                       "chrome_policy": True},
             "models": {"local": {"local": True, "model": "test-model", "ready": True}}, "default": "local"}
 
 
@@ -44,8 +49,8 @@ def verify(hud):
     tick(root, 0.25)
     assert pane.chat.winfo_viewable()
     assert [button.text for button in pane.buttons] == [
-        "打开 Verge", "检测出口", "检查 Chrome 转发",
-        "直连白名单", "模型设置", "刷新状态",
+        "打开 Verge", "检测出口", "检测 DNS 与 WebRTC UDP",
+        "直连白名单", "模型设置", "刷新观测",
     ]
     assert (hud.grid.winfo_rooty() < pane.actions.winfo_rooty()
             < pane.status.winfo_rooty() < pane.chat.winfo_rooty())
@@ -67,6 +72,16 @@ def verify(hud):
     tick(root, 0.1)
     assert button.tooltip.top is not None and button.tooltip.top.winfo_viewable()
     button.tooltip.hide()
+    pane.check_leaks()
+    tick(root, 0.25)
+    hud._render({"intl": {"node": "A representative long node label fills the value column."}})
+    root.update_idletasks()
+    assert hud.rows[4]["iv"].cget("text") == "就绪"
+    assert hud.rows[5]["iv"].cget("text") == "已写入"
+    assert "8.8.8.8" in hud._tip_text["DNS 检测"]
+    assert "8.8.4.4" in hud._tip_text["WebRTC UDP"]
+    node = hud.rows[1]["iv"]
+    assert node.winfo_rootx() + node.winfo_width() <= window_rect(root)[2]
     pane.prompt.insert(0, "fixture")
     pane.send()
     tick(root, 0.25)
@@ -85,6 +100,9 @@ def verify(hud):
     hud._toggle_detail()
     root.update()
     assert pane.answer.dlineinfo("1.0") and pane.answer.get("1.0", "end-1c") == "A visible test reply."
+    redraw_jobs = [job for job in root.tk.call("after", "info")
+                   if str(root.tk.call("after", "info", job)[0]).endswith("_refresh_tick")]
+    assert len(redraw_jobs) == 1
 
     left, top, right, bottom = hud._bounds
     hud._apply(left + 150, top + 120)

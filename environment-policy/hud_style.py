@@ -521,7 +521,10 @@ class Tooltip:
             self.job = None
 
     def show(self):
-        if self.top is not None or not self.widget.winfo_exists():
+        if self.top is not None or not self.widget.winfo_viewable():
+            return
+        text = self.text() if callable(self.text) else self.text
+        if not text:
             return
         top = tk.Toplevel(self.widget)
         top.withdraw()
@@ -536,7 +539,8 @@ class Tooltip:
                          highlightthickness=0)
         paint_gradient(tick, 0, 0, 2, 14, vertical=True)
         tick.pack(side="left", pady=(1, 0))
-        tk.Label(row, text=self.text, bg=PANEL_HI, fg=TEXT, font=(UI, 9)).pack(
+        tk.Label(row, text=text, bg=PANEL_HI, fg=TEXT, font=(UI, 9),
+                 justify="left", wraplength=420).pack(
             side="left", padx=(8, 0))
         top.update_idletasks()
         width, height = top.winfo_reqwidth(), top.winfo_reqheight()

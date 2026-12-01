@@ -49,6 +49,10 @@ def _request(action, body):
     if action == "/chat":
         return backend.chat(body)
     if action == "/settings":
+        if "remove" in body:
+            models.change_model_visibility(**body)
+            message = "已从浮窗移除模型。" if body["remove"] else "已恢复模型。"
+            return {"message": message, "selected": None if body["remove"] else body["name"]}
         selected = models.save_model(**body)
         return {"message": "已保存模型设置。", "selected": selected}
     if action == "/whitelist":
@@ -57,11 +61,12 @@ def _request(action, body):
         return backend.save_whitelist(**body)
     return {
         "/egress": backend.egress, "/repair": backend.repair_relay, "/open": backend.open_verge,
+        "/leaks": backend.browser_diagnostics,
     }[action]()
 
 
 class EnvironmentPane:
-    def __init__(self, parent, monitor, *, bg, fg, muted, font):
+    def __init__(self, parent, monitor, *, bg, fg, muted, font, refresh_external):
         self.monitor = monitor
         self.parent = parent
         self.detailed = None
@@ -70,6 +75,10 @@ class EnvironmentPane:
         self.models = {}
         self.options = {}
         self.default = None
+        self.protection = {}
+        self.chrome_egress = {}
+        self.leak_results = {}
+        self.refresh_external = refresh_external
         self.preferred = None
         self.settings_window = None
         self.whitelist_window = None
@@ -101,10 +110,10 @@ class EnvironmentPane:
         entries = (
             ("打开 Verge", "↗", self.open_verge, True),
             ("检测出口", "◎", lambda: self._run("/egress", {}), False),
-            ("检查 Chrome 转发", "⇄", lambda: self._run("/repair", {}), False),
+            ("检测 DNS 与 WebRTC UDP", "⇄", self.check_leaks, False),
             ("直连白名单", "≡", self.open_whitelist, False),
             ("模型设置", "⚙", self.open_model_settings, False),
-            ("刷新状态", "⟳", self.refresh, False),
+            ("刷新观测", "⟳", self.refresh_now, False),
         )
         self.buttons = []
         for index, (title, icon, command, primary) in enumerate(entries):
@@ -293,6 +302,7 @@ class EnvironmentPane:
 
     def _show_status(self, data):
         s = data.get("status", {})
+        self.protection = s
         if not s:
             self.models = {}
             self.model.configure(values=[])
@@ -315,10 +325,9 @@ class EnvironmentPane:
 
         self.options = data.get("models", {})
         self.default = data.get("default")
-        self.models = {
-            self._model_label(name, model): name
-            for name, model in self.options.items() if model.get("ready")
-        }
+        visible = {name: model for name, model in self.options.items()
+                   if model.get("ready") and not model.get("hidden")}
+        self.models = self._model_labels(visible)
         self.model.configure(values=list(self.models))
         choice = self.preferred or self.default
         self.model.set(next(
@@ -332,6 +341,19 @@ class EnvironmentPane:
     # ------------------------------------------------------------ 动作
     def refresh(self):
         self._run("/status")
+
+    def refresh_now(self):
+        self.refresh()
+        if self.refresh_external():
+            self._notify("已请求更新外部观测。", "info")
+
+    def check_leaks(self):
+        if "/leaks" not in self.pending:
+            self._notify("正在用临时 Chrome 检测 DNS 和 WebRTC UDP…", "info")
+            self._run("/leaks")
+
+    def repair_relay(self):
+        self._run("/repair")
 
     def open_verge(self):
         self._run("/open", {})
@@ -417,13 +439,12 @@ class EnvironmentPane:
                 if getattr(self, "settings_window", None) and self.settings_window.winfo_exists():
                     if data.get("error"):
                         self.settings_message.set(data["error"])
-                        self.settings_save.configure(state="normal")
+                        self._enable_model_settings()
                     else:
                         self.settings_window.destroy()
-                if data.get("selected"):
+                if not data.get("error"):
                     self.preferred = data["selected"]
-                    if not data.get("error"):
-                        self._notify(data.get("message", "已保存模型设置。"), "ok")
+                    self._notify(data["message"], "ok")
                     self.refresh()
             elif path in {"/whitelist", "/whitelist/save"}:
                 if self.whitelist_window is not None and self.whitelist_window.winfo_exists():
@@ -431,7 +452,13 @@ class EnvironmentPane:
                 if path == "/whitelist/save" and not data.get("error"):
                     self._notify(data["message"], "ok")
                     self.refresh()
+            elif path == "/leaks":
+                self.leak_results = data
+                self._notify(data.get("error") or "Chrome 检测完成，见上方观测。",
+                             "bad" if data.get("error") else "ok")
             else:
+                if path == "/egress":
+                    self.chrome_egress = data
                 if data.get("error"):
                     self._notify(data["error"], "bad")
                 elif data.get("ip"):
@@ -458,6 +485,20 @@ class EnvironmentPane:
             label = f"{provider} · 云端"
         return label if len(label) <= 30 else label[:29] + "…"
 
+    def _model_labels(self, options, settings=False):
+        labels = {}
+        for name, entry in options.items():
+            base = self._model_label(name, entry)
+            if settings:
+                base += " · 已移除" if entry.get("hidden") else " · 待配置" if not entry["ready"] else ""
+            label = base
+            index = 2
+            while label in labels:
+                label = f"{base} ({index})"
+                index += 1
+            labels[label] = name
+        return labels
+
     # ------------------------------------------------------------ 弹窗
     def interaction_open(self):
         return any(window is not None and window.winfo_exists()
@@ -467,15 +508,14 @@ class EnvironmentPane:
         if self.settings_window is not None and self.settings_window.winfo_exists():
             self.settings_window.lift()
             return
+        if "/settings" in self.pending:
+            return
         window, form = dialog(self.parent, "Agent 模型设置")
         self.settings_window = window
         options = dict(self.options)
         options[NEW_AGGREGATE] = {"local": False, "aggregate": True, "model": "", "base": ""}
-        labels = {"新增聚合 API": NEW_AGGREGATE}
-        labels.update({
-            self._model_label(name, entry) + (" · 待配置" if not entry["ready"] else ""): name
-            for name, entry in self.options.items()
-        })
+        labels = {"新增自定义模型": NEW_AGGREGATE}
+        labels.update(self._model_labels(self.options, settings=True))
         pick = ttk.Combobox(form, values=list(labels), state="readonly", width=38)
         base_url = ttk.Entry(form, width=40)
         model_id = ttk.Entry(form, width=40)
@@ -496,6 +536,7 @@ class EnvironmentPane:
             name = labels[pick.get()]
             entry = options[name]
             local = entry["local"]
+            hidden = entry.get("hidden", False)
             for field, value, editable in (
                 (base_url, entry.get("base", ""), entry.get("aggregate")),
                 (model_id, entry["model"], not local),
@@ -504,27 +545,53 @@ class EnvironmentPane:
                 field.configure(state="normal")
                 field.delete(0, "end")
                 field.insert(0, value)
-                if not editable:
+                if not editable or hidden:
                     field.configure(state="readonly")
-            clear.configure(state="disabled" if local or name == NEW_AGGREGATE else "normal")
+            clear.configure(state="disabled" if local or hidden or name == NEW_AGGREGATE else "normal")
             clear_key.set(False)
             default.set(name == self.default)
+            self.settings_remove.configure(
+                state="disabled" if name == NEW_AGGREGATE else "normal",
+                text="恢复显示" if hidden else "移除模型",
+            )
+            self.settings_save.configure(state="disabled" if hidden else "normal")
             self.settings_message.set(
+                "该模型已从浮窗移除，可以恢复显示。" if hidden else
                 "本地模型由 Ollama 提供。" if local else
-                "Key 由 Windows 加密保存。同一 API 地址可共用，留空沿用已有 Key。"
+                "支持 OpenAI 兼容 API。同一地址共用加密 Key，留空沿用已有 Key。"
             )
 
-        def save():
+        def submit(body):
+            if "/settings" in self.pending:
+                return
+            pick.configure(state="disabled")
             self.settings_save.configure(state="disabled")
-            self._run("/settings", {
+            self.settings_remove.configure(state="disabled")
+            self._run("/settings", body)
+
+        def save():
+            submit({
                 "name": labels[pick.get()], "model_id": model_id.get().strip(),
                 "key": api_key.get().strip(), "make_default": default.get(),
                 "clear_key": clear_key.get(), "base_url": base_url.get().strip(),
             })
 
+        def change_visibility():
+            name = labels[pick.get()]
+            submit({"name": name, "remove": not options[name].get("hidden", False)})
+
+        def enable():
+            message = self.settings_message.get()
+            pick.configure(state="readonly")
+            update()
+            self.settings_message.set(message)
+
+        self._enable_model_settings = enable
         self.settings_save = Pill(form, "保存并选择", save, primary=True)
         self.settings_save.pack(side="right")
         Pill(form, "取消", window.destroy).pack(side="right", padx=6)
+        self.settings_remove = Pill(form, "移除模型", change_visibility)
+        self.settings_remove.pack(side="left")
         selected = self.models.get(self.model.get()) or self.default
         pick.set(next((label for label, name in labels.items() if name == selected),
                       next(iter(labels))))

@@ -86,7 +86,7 @@ def _saved_key(preferences, base, fallback=""):
         return fallback
 
 
-def configured_models():
+def configured_models(include_hidden=False):
     raw = tomllib.loads(MODELS.read_text(encoding="utf-8"))
     preferences = _preferences()
     choices = {}
@@ -127,16 +127,57 @@ def configured_models():
                 "key": "", "local": True, "ready": True,
                 "endpoint": "http://127.0.0.1:11434/api/chat", "model": name, "base": "",
             }
-    default = preferences.get("default") or raw.get("default")
-    return choices, default
+    hidden = set(preferences.get("hidden", []))
+    visible = {name: entry for name, entry in choices.items() if name not in hidden}
+    default = next((name for name in (preferences.get("default"), raw.get("default"))
+                    if name in visible and visible[name]["ready"]), None)
+    if default is None:
+        default = next((name for name, entry in visible.items() if entry["ready"]), None)
+    return choices if include_hidden else visible, default
 
 
 def model_options():
-    models, default = configured_models()
-    return {
+    models, default = configured_models(include_hidden=True)
+    hidden = set(_preferences().get("hidden", []))
+    options = {
         name: {key: entry[key] for key in ("local", "ready", "model", "base", "aggregate") if key in entry}
+        | {"hidden": name in hidden}
         for name, entry in models.items()
-    }, default
+    }
+    return options, default
+
+
+def _write_preferences(settings):
+    PREFERENCES.parent.mkdir(exist_ok=True, parents=True)
+    with NamedTemporaryFile(dir=PREFERENCES.parent, delete=False) as output:
+        pending = Path(output.name)
+        output.write(json.dumps(settings, ensure_ascii=False).encode())
+    try:
+        os.replace(pending, PREFERENCES)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def change_model_visibility(name, remove):
+    models, _ = configured_models(include_hidden=True)
+    model = models.get(name)
+    if model is None:
+        raise ValueError("该模型当前不可用。")
+    settings = _preferences()
+    hidden = set(settings.get("hidden", []))
+    if remove and model.get("aggregate"):
+        del settings["aggregates"][name]
+        base = model["base"]
+        if not any(entry["base"] == base for other, entry in models.items() if other != name):
+            settings.get("keys", {}).pop(base, None)
+    elif remove:
+        hidden.add(name)
+    else:
+        hidden.discard(name)
+    settings["hidden"] = sorted(hidden)
+    if remove and settings.get("default") == name:
+        del settings["default"]
+    _write_preferences(settings)
 
 
 def save_model(name, model_id=None, key="", make_default=False, clear_key=False, base_url=""):
@@ -174,12 +215,5 @@ def save_model(name, model_id=None, key="", make_default=False, clear_key=False,
             keys[base] = base64.b64encode(dpapi(key.encode(), True)).decode()
     if make_default:
         settings["default"] = name
-    PREFERENCES.parent.mkdir(exist_ok=True, parents=True)
-    with NamedTemporaryFile(dir=PREFERENCES.parent, delete=False) as output:
-        pending = Path(output.name)
-        output.write(json.dumps(settings, ensure_ascii=False).encode())
-    try:
-        os.replace(pending, PREFERENCES)
-    finally:
-        pending.unlink(missing_ok=True)
+    _write_preferences(settings)
     return name

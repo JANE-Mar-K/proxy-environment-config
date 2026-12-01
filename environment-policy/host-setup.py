@@ -88,26 +88,31 @@ def verify_candidate(yaml):
 
 
 def prepare():
-    STATE.mkdir(exist_ok=False)
+    STATE.mkdir(parents=True, exist_ok=True)
+    if (STATE / "bundle").exists():
+        raise ValueError("A managed policy bundle already exists")
     try:
         api = controller()
-        original = STATE / "original-script.js"
-        shutil.copyfile(PROFILE, original)
-        if "environment-stock-" in original.read_text(encoding="utf-8-sig"):
-            raise ValueError("The global extension is already managed")
-        preserve = STATE / "selected-node.json"
-        preserve.write_text(json.dumps(selected_node(api)), encoding="utf-8")
-        subprocess.run([
-            "node", str(HERE / "prepare-stock.mjs"), str(STATE / "bundle"),
-            str(CORE_HOME / "clash-verge.yaml"), str(original), str(preserve),
-        ], check=True)
-        candidate = STATE / "bundle" / "candidate.yaml"
-        verify_candidate(candidate)
-        # The rendered profile contains the subscription and exists only for preflight.
-        candidate.unlink()
-        preserve.unlink()
-        for file in ("chrome-bridge.py", "host-setup.py", "global_whitelist.py"):
-            shutil.copyfile(HERE / file, STATE / file)
+        with TemporaryDirectory(prefix="verge-prepare-", dir=STATE) as folder:
+            work = Path(folder)
+            original = work / "original-script.js"
+            bundle = work / "bundle"
+            shutil.copyfile(PROFILE, original)
+            if "environment-stock-" in original.read_text(encoding="utf-8-sig"):
+                raise ValueError("The global extension is already managed")
+            preserve = work / "selected-node.json"
+            preserve.write_text(json.dumps(selected_node(api)), encoding="utf-8")
+            subprocess.run([
+                "node", str(HERE / "prepare-stock.mjs"), str(bundle),
+                str(CORE_HOME / "clash-verge.yaml"), str(original), str(preserve),
+            ], check=True)
+            candidate = bundle / "candidate.yaml"
+            verify_candidate(candidate)
+            candidate.unlink()
+            atomic_copy(original, STATE / original.name)
+            for file in ("chrome-bridge.py", "host-setup.py", "global_whitelist.py"):
+                atomic_copy(HERE / file, STATE / file)
+            bundle.rename(STATE / "bundle")
         print("Preflight succeeded. Original global extension backed up.")
     except Exception:
         print("Preparation failed. The installed profile was not changed.", file=sys.stderr)

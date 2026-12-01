@@ -75,14 +75,17 @@ def relay_listens(port):
         return False
 
 
-def start_relay(state, app, port):
+def start_relay(state, app, port, *, recover=True):
     if relay_listens(port):
         return
     runner = Path(sys.executable).with_name("pythonw.exe")
+    args = [str(runner), "-B", str(state / "chrome-bridge.py"), str(state / "bundle/policy.json"),
+            str(app / "config.yaml")]
+    if not recover:
+        args.append("--skip-recovery")
     with (state / "bridge-startup.log").open("ab") as output:
         subprocess.Popen(
-            [str(runner), "-B", str(state / "chrome-bridge.py"), str(state / "bundle/policy.json"),
-             str(app / "config.yaml")], stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+            args, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
         )
     until = monotonic() + 6
@@ -148,6 +151,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verge", type=Path)
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--agent", type=Path, help="Launch the installed HUD and sampler at login.")
+    parser.add_argument("--skip-monitor", action="store_true")
     args = parser.parse_args()
     state = Path(os.environ["LOCALAPPDATA"]) / "ClashEnvironment"
     app = Path(os.environ["APPDATA"]) / APP_ID
@@ -161,13 +166,22 @@ def main():
         spec = spec_from_file_location("chrome_bridge", state / "chrome-bridge.py")
         bridge = module_from_spec(spec)
         spec.loader.exec_module(bridge)
+        controller = bridge.Controller(app / "config.yaml")
         if not args.verify_only:
             try:
                 start_relay(state, app, policy["relay"])
             except OSError as error:
                 logging.error("Relay startup failed (%s)", type(error).__name__)
+            if args.agent:
+                settings = (app / "verge.yaml").read_text(encoding="utf-8-sig")
+                if not re.search(r"(?m)^enable_auto_launch:[ \t]*true\s*$", settings):
+                    subprocess.Popen([str(args.verge)], cwd=args.verge.parent, close_fds=True)
+                runner = Path(sys.executable).with_name("pythonw.exe")
+                scripts = ("na-hud.pyw",) if args.skip_monitor else ("na-monitor.pyw", "na-hud.pyw")
+                for script in scripts:
+                    subprocess.Popen([str(runner), "-B", str(args.agent / script)],
+                                     cwd=args.agent, close_fds=True)
         relay_ready = relay_listens(policy["relay"])
-        controller = bridge.Controller(app / "config.yaml")
         verge_ready = watch(app, args.verge, controller, policy["marker"], args.verify_only)
         return 0 if relay_ready and verge_ready else 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

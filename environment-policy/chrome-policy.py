@@ -10,11 +10,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import winreg
+from browser_probe import chrome_path
 
 
 STATE = Path(os.environ["LOCALAPPDATA"]) / "ClashEnvironment"
 KEY = r"Software\Policies\Google\Chrome"
-CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 BACKUP = STATE / "chrome-policy-original.json"
 
 
@@ -59,13 +59,14 @@ def restore():
 
 
 def verify_browser():
-    if not CHROME.is_file():
+    chrome = chrome_path()
+    if not chrome.is_file():
         raise ValueError("Chrome is not installed at the captured path")
     with TemporaryDirectory(prefix="chrome-environment-proof-") as folder:
         root = Path(folder)
         log = root / "netlog.json"
         result = subprocess.run([
-            str(CHROME), "--headless=new", f"--user-data-dir={root / 'profile'}",
+            str(chrome), "--headless=new", f"--user-data-dir={root / 'profile'}",
             "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
             "--disable-component-update", "--disable-sync", "--disable-extensions",
             f"--log-net-log={log}", "--dump-dom", "https://www.cloudflare.com/cdn-cgi/trace",

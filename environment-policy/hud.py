@@ -10,7 +10,7 @@ from tkinter import font as tkfont
 from .hud_environment import EnvironmentPane
 from .hud_style import (
     ACCENT, ACCENT_2, ACCENT_3, BAD, BG, BORDER, DIM, INFO, LEAK, MUTED, PANEL, PANEL_HI, TEXT,
-    UI, WARN, EdgeTab, GradientRule, ModeChip, StatusChip, StatusRail, clamp_window,
+    UI, WARN, EdgeTab, GradientRule, ModeChip, StatusChip, StatusRail, Tooltip, clamp_window,
     configure_theme, monitor_bounds, place_window, round_window, window_handle, window_rect,
 )
 from .obs.rules import short_label
@@ -37,7 +37,7 @@ FONT_CANDIDATES = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New"]
 COL_KEY_W = 46
 COL_VAL_W = 198
 COL_GAP = 18
-MAX_ROWS = 8
+MAX_ROWS = 10
 MIN_WIDTH = 560
 
 DOCK_SNAP = 26
@@ -130,6 +130,9 @@ class Hud:
         self._click_through = False
         self._menu_win: tk.Toplevel | None = None
         self._level = "ok"
+        self._tip_text = {}
+        self._change_sample = None
+        self._ip_change = None
 
         self._x = 0
         self._y = 0
@@ -149,15 +152,17 @@ class Hud:
         configure_theme(self.root)
 
         self.font = _pick_font(self.root)
-        self.val_w = max(COL_VAL_W, tkfont.Font(
-            root=self.root, font=(self.font, FS_SMALL)).measure("0" * 28) + 10)
+        cell_font = tkfont.Font(root=self.root, font=(self.font, FS_SMALL))
+        key_labels = ("Chrome 出口", "WebRTC UDP", "Chrome 转发", "Chrome 策略")
+        self.key_w = max(COL_KEY_W, max(cell_font.measure(label) for label in key_labels) + 4)
+        self.val_w = max(COL_VAL_W, cell_font.measure("0" * 28) + 10)
         self._build()
         self.root.update_idletasks()
         self._restore_pos()
 
         self._bind_events()
         self.root.after(120, self._poll)
-        self.refresh()
+        self._refresh_tick()
         try:
             from .config import LOG_DIR
             with (LOG_DIR / "hud.log").open("a", encoding="utf-8") as f:
@@ -199,13 +204,14 @@ class Hud:
 
         self.verdict = StatusChip(self.header)
         self.verdict.pack(side="right")
+        self.verdict_tip = Tooltip(self.verdict, lambda: self._tip_text.get("verdict"))
         self.rule = GradientRule(body, color=LEVEL_COLOR["ok"], height=2)
         self.rule.pack(fill="x", pady=(0, 9))
 
         # ---- 观测网格
         self.grid = tk.Frame(body, bg=BG)
         self.grid.pack(fill="both", expand=True)
-        for col, w in ((0, COL_KEY_W), (1, self.val_w), (3, COL_KEY_W), (4, self.val_w)):
+        for col, w in ((0, self.key_w), (1, self.val_w), (3, self.key_w), (4, self.val_w)):
             self.grid.columnconfigure(col, minsize=w)
         self.grid.columnconfigure(2, minsize=COL_GAP)
 
@@ -242,15 +248,17 @@ class Hud:
             iv = tk.Label(self.grid, text="", bg=BG, fg=FG,
                           font=(self.font, FS_SMALL), anchor="w")
             iv.grid(row=r, column=4, sticky="w")
+            for label, key in ((ek, ek), (ev, ek), (ik, ik), (iv, ik)):
+                Tooltip(label, lambda key=key: self._tip_text.get(key.cget("text")))
             self.rows.append({"ek": ek, "ev": ev, "ik": ik, "iv": iv, "shown": True})
 
         self.environment = EnvironmentPane(
             body, self.grid, bg=BG, fg=FG, muted=KEY,
-            font=(UI, FS_SMALL),
+            font=(UI, FS_SMALL), refresh_external=self._refresh_external,
         )
 
     def _visible_rows(self) -> int:
-        return 8 if self.detailed else 4
+        return MAX_ROWS if self.detailed else 6
 
     def _relayout(self):
         """按当前视图显示/隐藏行，并重算窗口尺寸。"""
@@ -274,7 +282,7 @@ class Hud:
             req_w = max(self.grid.winfo_reqwidth(), self.body.winfo_reqwidth())
             need = self.body.winfo_reqheight()
         except Exception:
-            req_w = COL_KEY_W * 2 + self.val_w * 2 + COL_GAP
+            req_w = self.key_w * 2 + self.val_w * 2 + COL_GAP
             need = 26 + 9 + 17 + n * 24
 
         self._w = max(MIN_WIDTH, req_w + 34)
@@ -505,6 +513,7 @@ class Hud:
 
         items = [
             ("打开 Clash Verge", self.environment.open_verge),
+            ("修复 Chrome 转发", self.environment.repair_relay),
             None,
             ("切换 精简 / 详细", self._toggle_detail),
             ("关闭贴边收起" if self.auto_hide else "开启贴边收起", self._toggle_auto_hide),
@@ -603,55 +612,114 @@ class Hud:
         self._apply_click_through(self._click_through and not self._hover)
 
     # ------------------------------------------------------------ 刷新
+    def _refresh_external(self):
+        if self.sampler is None:
+            return False
+        self.sampler.request_external()
+        return True
+
     def refresh(self):
         try:
             s = self.sampler.snapshot() if self.sampler else {}
             self._render(s)
         except Exception:
             pass
-        self.root.after(700, self.refresh)
+
+    def _refresh_tick(self):
+        self.refresh()
+        self.root.after(700, self._refresh_tick)
 
     def _ext_cells(self, s: dict) -> list[tuple[str, str]]:
         ext = s.get("ext") or {}
         cc = (ext.get("cc") or "").upper()
         ip = ext.get("ip")
         cells = [("出口", f"{_flag(cc)} {ip}".strip() if ip else ("探测中…" if not ext else "未取得"))]
-
+        timestamp = ext.get("ts")
+        if timestamp and timestamp != self._change_sample and self.store is not None:
+            self._ip_change = self.store.latest_ip_change(timestamp)
+            self._change_sample = timestamp
+        change = self._ip_change
+        self._tip_text["出口"] = f"当前主机出口：{ip or '未取得'}\n" + (
+            f"最近观察到的主机出口变化\n{change['before']} → {change['after']}\n"
+            f"{_sample_time(change['ts'])}" if change else "保留的样本中暂无出口 IP 变化。"
+        )
         org = ext.get("asn") or ext.get("isp") or ""
-        org = _short_isp(org)
-        if self.detailed:
-            cells.append(("归属", _fit(org, 28) if org else "-"))
-
         dcc = (ext.get("dns_cc") or "").upper()
-        d_isp = _short_isp(ext.get("dns_isp") or "")
         dip = ext.get("dns_ip")
-        if dip:
-            if cc and dcc == cc:
-                cells.append(("DNS", f"{_flag(dcc)} 同出口地区".strip()))
-            elif dcc:
-                cells.append(("DNS", f"{_flag(dcc)} {_ellipsis(d_isp or dcc, 12)}".strip()))
-            else:
-                cells.append(("DNS", _ellipsis(dip, 18)))
-        else:
-            cells.append(("DNS", "探测中…" if not ext else "未取得"))
+        cells.append(("DNS IP", f"{_flag(dcc)} {dip}".strip() if dip else ("未取得" if ext else "探测中…")))
+        self._tip_text["DNS IP"] = f"主机探测所见 DNS 解析器\n{dip or '未取得'}"
+        if dcc:
+            self._tip_text["DNS IP"] += f" · {dcc} {ext.get('dns_isp') or ''}".rstrip()
 
-        if self.detailed and dip:
-            cells.append(("DNS IP", _fit(dip, 28)))
+        chrome = self.environment.chrome_egress
+        chrome_ip = chrome.get("ip")
+        chrome_value = f"{_flag(chrome.get('location'))} {chrome_ip}".strip() if chrome_ip else "待检测"
+        if "/egress" in self.environment.pending:
+            chrome_value = "检测中…"
+        elif chrome.get("error"):
+            chrome_value = "未取得"
+        cells.append(("Chrome 出口", chrome_value))
+        self._tip_text["Chrome 出口"] = (
+            f"Cloudflare 看到的 Chrome 转发 HTTPS 出口\n{chrome_ip} · {_sample_time(chrome.get('ts'))}"
+            if chrome_ip else chrome.get("error") or "点击「检测出口」查询 Chrome 转发的 HTTPS 出口。"
+        )
+        cells.extend(self._browser_cells())
+        cells.append(("采样时间", _sample_time(timestamp, "%H:%M:%S") if timestamp else "等待采样"))
+        self._tip_text["采样时间"] = "最近一轮主机外部观测时间。点击「刷新观测」可立即请求新一轮探测。"
 
-        wok = ext.get("web_ok")
-        if wok == 1:
-            cells.append(("Web", f"可达 {ext.get('web_ms')}ms"))
-        elif wok == 0:
-            cells.append(("Web", "不可达"))
-        else:
-            cells.append(("Web", "探测中…" if not ext else "待测"))
-
-        v6 = (s.get("intl") or {}).get("ipv6_global")
-        cells.append(("IPv6", "无全局地址" if not v6 else f"{v6} 个全局地址"))
-
-        if self.detailed and ext.get("city"):
-            cells.append(("城市", _fit(ext.get("city"), 28)))
+        if self.detailed:
+            wok = ext.get("web_ok")
+            web = f"可达 {ext.get('web_ms')}ms" if wok == 1 else "不可达" if wok == 0 else "待测"
+            v6 = (s.get("intl") or {}).get("ipv6_global")
+            cells.extend([
+                ("归属", _short_isp(org) if org else "-"),
+                ("城市", ext.get("city") or "-"),
+                ("Web", web),
+                ("IPv6", "无全局地址" if not v6 else f"{v6} 个全局地址"),
+            ])
         return cells
+
+    def _browser_cells(self):
+        results = self.environment.leak_results
+        if "/leaks" in self.environment.pending:
+            return [("DNS 检测", "检测中…"), ("WebRTC UDP", "检测中…")]
+        if not results.get("ts"):
+            error = results.get("error")
+            for label in ("DNS 检测", "WebRTC UDP"):
+                self._tip_text[label] = error or "点击「检测 DNS 与 WebRTC UDP」运行一次临时 Chrome 检测。"
+            state = "检测失败" if error else "待检测"
+            return [("DNS 检测", state), ("WebRTC UDP", state)]
+
+        dns = results["dns"]
+        resolvers = dns["resolvers"]
+        if not resolvers:
+            dns_value = "未取得解析器"
+        elif dns["unexpected"]:
+            dns_value = "解析器地区异常"
+        elif dns["matched"]:
+            dns_value = "解析器地区符合"
+        else:
+            dns_value = "已取得解析器"
+        checked = _sample_time(results["ts"])
+        dns_location = "\n".join(f"{row['ip']} {row['geo']}".rstrip() for row in resolvers)
+        expected = "、".join(dns["expected"]) or "未配置"
+        self._tip_text["DNS 检测"] = (
+            f"临时 Chrome · edns.ip-api.com · {checked}\n"
+            f"取得 {dns['completed']}/3 个探测响应\n"
+            f"{dns_location or '未取得解析器'}\n配置的允许地区：{expected}。"
+            "地区匹配仅是线索，覆盖本次测试域名。"
+        )
+
+        rtc = results["webrtc"]
+        public = rtc["public_udp"]
+        rtc_value = "发现公网 UDP" if public else "未见公网 UDP" if rtc["complete"] else "收集未完成"
+        self._tip_text["WebRTC UDP"] = (
+            f"临时 Chrome · Google / Cloudflare STUN · {checked}\n"
+            + ("公开 ICE 地址：" + "、".join(public) if public else rtc_value)
+        )
+        if rtc["errors"]:
+            self._tip_text["WebRTC UDP"] += "\nICE 错误码：" + "、".join(map(str, rtc["errors"]))
+        return [("DNS 检测", dns_value), ("WebRTC UDP", rtc_value)]
 
     def _int_cells(self, s: dict) -> list[tuple[str, str]]:
         intl = s.get("intl") or {}
@@ -671,6 +739,17 @@ class Hud:
 
         cells.append(("吞吐", f"▼{fmt_bps(intl.get('down_bps'))} ▲{fmt_bps(intl.get('up_bps'))}"))
 
+        chrome = self.environment.protection
+        relay = "等待状态"
+        policy = "等待状态"
+        if chrome:
+            relay = ("就绪" if chrome["protected"] and chrome["ready"] else "转发在线 · 路由待就绪"
+                     ) if chrome["relay"] else "未运行"
+            policy = "已写入" if chrome["chrome_policy"] else "未接入"
+        cells.extend([("Chrome 转发", relay), ("Chrome 策略", policy)])
+        self._tip_text["Chrome 转发"] = "本机转发由 Windows 登录项自动启动。异常时可右键修复。"
+        self._tip_text["Chrome 策略"] = "核对当前 Windows 用户的 Chrome 托管代理配置。"
+
         if self.detailed:
             jit = s.get("jitter")
             cells.append(("抖动", f"{jit} ms" if jit is not None else "-"))
@@ -681,6 +760,7 @@ class Hud:
         return cells
 
     def _render(self, s: dict):
+        self._tip_text.clear()
         v = s.get("verdict") or {}
         level = v.get("level", "ok")
         color = LEVEL_COLOR.get(level, LEVEL_COLOR["ok"])
@@ -710,6 +790,10 @@ class Hud:
 
         ext = self._ext_cells(s)
         intl = self._int_cells(s)
+        for hit in v.get("hits", []):
+            if hit.get("code") == "R07":
+                self._tip_text["verdict"] = f"{hit['msg']}\n{self._tip_text['出口']}"
+                break
 
         for i, rr in enumerate(self.rows[: self._visible_rows()]):
             e = ext[i] if i < len(ext) else ("", "")
@@ -725,11 +809,15 @@ class Hud:
                 if rr["ik"].cget("text") == "模式":
                     rr["iv"].configure(fg=LEVEL_COLOR["warn"])
         web_ok = (s.get("ext") or {}).get("web_ok")
+        leaks = self.environment.leak_results
         for rr in self.rows:
             if rr["ek"].cget("text") == "Web" and web_ok == 0:
-                rr["iv"].configure(fg=LEVEL_COLOR["bad"])
-            if rr["ek"].cget("text") == "IPv6" and "泄漏" in rr["ev"].cget("text"):
-                rr["iv"].configure(fg=LEVEL_COLOR["leak"])
+                rr["ev"].configure(fg=LEVEL_COLOR["bad"])
+            if "/leaks" not in self.environment.pending:
+                if rr["ek"].cget("text") == "DNS 检测" and leaks.get("dns", {}).get("unexpected"):
+                    rr["ev"].configure(fg=LEVEL_COLOR["warn"])
+                if rr["ek"].cget("text") == "WebRTC UDP" and leaks.get("webrtc", {}).get("public_udp"):
+                    rr["ev"].configure(fg=LEVEL_COLOR["leak"])
 
     # ------------------------------------------------------------ 生命周期
     def run(self):
@@ -753,6 +841,10 @@ _SHORT_ISP = {
     "chinanet": "电信", "unicom": "联通", "mobile": "移动",
     "alibaba": "阿里", "tencent": "腾讯",
 }
+
+
+def _sample_time(ts, fmt="%Y-%m-%d %H:%M:%S"):
+    return time.strftime(fmt, time.localtime(ts)) if ts else "时间未知"
 
 
 def _short_isp(s: str) -> str:

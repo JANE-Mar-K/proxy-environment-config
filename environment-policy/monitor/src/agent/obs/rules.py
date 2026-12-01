@@ -31,7 +31,7 @@ class Verdict:
 
 RULES_DOC = [
     ("R01", "出口国家不在白名单", "leak"),
-    ("R02", "DNS 解析器归属不在白名单（DNS 泄漏）", "leak"),
+    ("R02", "DNS 解析器归属不在白名单（疑似 DNS 泄漏）", "leak"),
     ("R03", "存在全局 IPv6 且未被 TUN 接管", "leak"),
     ("R04", "多个代理虚拟网卡并存", "bad"),
     ("R05", "外部探测连续失败（代理可能已失效）", "bad"),
@@ -47,7 +47,7 @@ RULES_SHORT = {
     "ok": "正常",
     "off": "代理已关闭",
     "R01": "出口国家异常",
-    "R02": "DNS 泄漏",
+    "R02": "疑似 DNS 泄漏",
     "R03": "IPv6 泄漏",
     "R04": "多个网卡冲突",
     "R05": "代理不可用",
@@ -101,7 +101,7 @@ def judge(ext: dict | None, intl: dict | None, settings, state: dict | None = No
     if probe_ok and allowed and cc and cc not in allowed:
         add("R01", f"出口国家 {cc} 不在允许列表 {allowed}", "leak", "切回允许地区的节点")
     if probe_ok and allowed and dcc and dcc not in allowed:
-        add("R02", f"DNS 解析器归属 {dcc}，存在 DNS 泄漏", "leak",
+        add("R02", f"DNS 解析器归属 {dcc} 不在允许列表，疑似 DNS 泄漏", "leak",
             "检查 mihomo 的 dns.nameserver 是否仍含国内 DNS")
     if intl.get("ipv6_global") and not intl.get("tun_count"):
         add("R03", f"存在 {intl['ipv6_global']} 个全局 IPv6 且 TUN 未接管", "leak",

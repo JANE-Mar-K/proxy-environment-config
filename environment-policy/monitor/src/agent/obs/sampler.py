@@ -56,6 +56,7 @@ class Sampler:
         self.db_interval = float(gen.get("db_interval", 5) or 5)
         self.keep_days = int(gen.get("history_days", 7) or 7)
         self._last_db_ts = 0.0
+        self._last_prune = time.monotonic()
         self._last_verdict_key: tuple[str, str] | None = None
 
         # 启动时顺手清理过期数据，避免库无限增长
@@ -67,6 +68,7 @@ class Sampler:
         self.state: dict = {}
         self.lock = threading.Lock()
         self._stop = threading.Event()
+        self._ext_now = threading.Event()
         self._thread: threading.Thread | None = None
 
         # 启动时先把上次的外部视角结果从库里捞出来，浮窗不用等第一次联网探测
@@ -106,14 +108,28 @@ class Sampler:
     def _ext_loop(self):
         """外部视角单独一个线程：联网探测慢，不能拖累 1 秒一次的采样。"""
         while not self._stop.is_set():
+            self._ext_now.clear()
+            started = time.monotonic()
             try:
                 ext = self.ext.collect()
-                self._ext_last = ext
-                self._ext_ts = ext["ts"]
-                self.store.add_external(ext)
+                try:
+                    self.store.add_external(ext)
+                finally:
+                    self._ext_last = ext
+                    self._ext_ts = ext["ts"]
             except Exception:
                 pass
-            self._stop.wait(max(10.0, self.ext_interval))
+            if started - self._last_prune >= 86400:
+                try:
+                    self.store.prune(self.keep_days)
+                except Exception:
+                    pass
+                self._last_prune = time.monotonic()
+            if not self._stop.is_set():
+                self._ext_now.wait(max(1.0, max(10.0, self.ext_interval) - (time.monotonic() - started)))
+
+    def request_external(self):
+        self._ext_now.set()
 
     def _lat_stats(self) -> dict:
         vals = [v for v in self._lat_ring if v is not None]
@@ -237,6 +253,7 @@ class Sampler:
 
     def stop(self):
         self._stop.set()
+        self._ext_now.set()
 
     def snapshot(self) -> dict:
         with self.lock:

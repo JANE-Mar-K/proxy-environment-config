@@ -21,7 +21,9 @@ docker build -t clash-verge-environment:0.4.2 environment-policy
 
 ## Stock Windows setup
 
-The stock setup uses Clash Verge Rev 2.5.10 and Python 3.11 or later. Import and activate the subscription in Verge first. A fresh routing setup uses `host-setup.py prepare`, followed by `host-setup.py apply` with the managed application paths configured. Chrome's normal profile uses the local managed proxy settings from `chrome-policy.py`. The setup and repair tools keep runtime data under the current user's application-data directories.
+The [guided Windows deployment package](../windows/README.md) installs or updates the Windows companion for the current user.
+
+For manual setup, install Clash Verge Rev 2.5.10, Python 3.11 or later and Node.js. Run `npm install --ignore-scripts` from the repository root. Import and activate a subscription and enable its loopback-only controller in Verge. Configure the executable paths in `host-setup.py` and `desktop_backend.py` if needed. Run `host-setup.py prepare`, then `host-setup.py stage`. Restart Verge to load the policy. Install the desktop companion, run `startup_recovery.py` with the path to Verge and check `host-setup.py report`. Once the routing check passes, run `chrome-policy.py enable` to apply and verify the managed settings for the current user's Chrome.
 
 Use `install-desktop.py` to install the monitor and desktop controls without replacing existing model settings or observation files. Set up a Python virtual environment under the chosen agent directory before registering `verge-hud.bat`. Per-machine profiles, controller credentials, provider keys and observation history belong in the runtime folders.
 
@@ -33,7 +35,13 @@ The protected Chrome shortcut uses a separate browser profile. Default Chrome re
 
 Set Verge's native Startup Script to `verge-hud.bat` in the Network Agent folder. The desktop shortcut can also launch the HUD. The HUD calls local Python functions for status, the egress probe, relay repair and model requests. Ollama models are discovered locally. Cloud keys saved in Model Settings use Windows DPAPI for the current user. Cloud requests go through the protected loopback inlet. Model replies provide diagnostic advice.
 
-Add a gateway model in Model Settings using its HTTPS base URL or full `/chat/completions` URL, the gateway's model ID and its bearer API key. Multiple models at the same API address can share that key. The egress probe reports the address seen by the HTTPS test via Chrome's relay. The DNS row reports the observed resolver address.
+Add a custom model in Model Settings using its OpenAI-compatible HTTPS base URL or full `/chat/completions` URL, its model ID and its bearer API key. Multiple models at the same API address share that key. Removing a custom model deletes its HUD entry. Removing a preset or discovered Ollama model hides it from the HUD and allows restoring it in Model Settings.
+
+The Windows login helper starts the Chrome relay. Its status and the current user's managed Chrome proxy setting appear in Internal Observations. The HUD context menu can repair the relay on demand. Detect Egress reports the address Cloudflare sees through the Chrome relay. The DNS IP row records the resolver observed by the host probe. Hover over the host egress row for the last observed change and its timestamp.
+
+Refresh Observations requests an immediate host sample. The scheduled external sample runs at a 60-second cadence and makes separate requests to ip-api, Cloudflare, edns.ip-api and Google's gstatic connectivity service. The local sampler refreshes controller data about once per second and stores observations in `data/observe.db` under the Network Agent directory. It prunes expired samples and verdicts at startup and daily, using the configured retention window.
+
+The DNS and WebRTC UDP check starts a temporary Chrome profile under the installed Chrome policies. It queries edns.ip-api three times and uses Google and Cloudflare STUN servers to gather UDP ICE candidates. Resolver geography is checked against the configured countries. The result covers those destinations and the sampled browser session. The HUD retains the latest result until it closes.
 
 In the HUD's detailed view, choose 直连白名单. All local subscriptions share the list, which is stored in Verge's global Merge. The editor accepts exact domains, domain suffixes and single-host IP addresses. Save applies the list to the running core. Chrome uses the same effective rules, and recognized AI destinations keep priority. The list grants direct access in Rule mode.
 

@@ -12,7 +12,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 
 from desktop_models import configured_models
 import global_whitelist
@@ -158,9 +158,52 @@ def egress():
             if response.status != 200:
                 raise OSError("Probe failed")
             result = dict(line.split("=", 1) for line in response.read(8192).decode().splitlines() if "=" in line)
-        return {"ip": str(ipaddress.ip_address(result["ip"])), "location": result.get("loc", "?")}
+        return {"ip": str(ipaddress.ip_address(result["ip"])), "location": result.get("loc", "?"), "ts": time()}
     except (OSError, ValueError, KeyError, http.client.HTTPException):
         raise ValueError("出口请求失败，当前出口无法验证。") from None
+
+
+def browser_diagnostics():
+    from agent.config import load_settings
+    from agent.probe import _geo_to_country
+    import browser_probe
+
+    try:
+        results = browser_probe.collect()
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("无法完成临时 Chrome 检测。") from None
+    resolvers = {}
+    for dns in results.get("dns", []):
+        try:
+            resolver = str(ipaddress.ip_address(dns.get("ip")))
+        except ValueError:
+            continue
+        geo = (dns.get("geo") or "")[:120]
+        _, country = _geo_to_country(geo)
+        resolvers[resolver] = {"ip": resolver, "geo": geo, "country": country}
+    expected = [code.upper() for code in ((load_settings().expect or {}).get("countries") or [])]
+    countries = [row["country"] for row in resolvers.values()]
+    dns_result = {
+        "resolvers": list(resolvers.values()), "expected": expected, "completed": len(results.get("dns", [])),
+        "unexpected": bool(expected and any(country and country not in expected for country in countries)),
+        "matched": bool(expected and countries and all(country in expected for country in countries)),
+    }
+
+    rtc = results.get("webrtc") or {}
+    udp = set()
+    for candidate in rtc.get("candidates", []):
+        for value in (candidate.get("address"), candidate.get("related")):
+            try:
+                address = ipaddress.ip_address(value)
+                if address.is_global and not address.is_multicast:
+                    udp.add(str(address))
+            except ValueError:
+                pass
+    return {
+        "ts": time(), "dns": dns_result,
+        "webrtc": {"public_udp": sorted(udp), "complete": rtc.get("complete", False),
+                   "errors": rtc.get("errors", [])},
+    }
 
 
 def repair_relay():
@@ -189,5 +232,9 @@ def repair_relay():
 
 
 def open_verge():
-    subprocess.Popen([str(VERGE_EXE)], close_fds=True)
+    try:
+        path = Path((USER_DATA / "verge-exe.txt").read_text(encoding="utf-8").strip())
+    except FileNotFoundError:
+        path = VERGE_EXE
+    subprocess.Popen([str(path)], cwd=path.parent, close_fds=True)
     return {"message": "已请求打开 Clash Verge。"}

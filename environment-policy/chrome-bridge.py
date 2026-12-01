@@ -247,9 +247,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("policy", type=Path)
     parser.add_argument("controller_config", type=Path)
+    parser.add_argument("--skip-recovery", action="store_true")
     args = parser.parse_args()
     policy = json.loads(args.policy.read_text(encoding="utf-8"))
-    if args.controller_config.parent.name == "io.github.clash-verge-rev.clash-verge-rev":
+    if not args.skip_recovery and args.controller_config.parent.name == "io.github.clash-verge-rev.clash-verge-rev":
         recover_managed_extension(args.controller_config.parent, args.policy.parent, policy["marker"])
     with Bridge(policy, Controller(args.controller_config)) as bridge:
         bridge.serve_forever()

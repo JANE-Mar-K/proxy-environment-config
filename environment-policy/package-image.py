@@ -16,8 +16,9 @@ IMAGE = "clash-verge-environment:0.4.2"
 KIT = (
     "cli.mjs", "routing.js", "whitelist.txt", "stock.mjs", "prepare-stock.mjs",
     "render-stock.mjs", "chrome-bridge.py", "chrome-policy.py", "host-setup.py",
-    "global_whitelist.py", "desktop_backend.py", "desktop_models.py", "hud.py", "hud_style.py", "hud_environment.py",
-    "install-desktop.py", "na-hud.pyw", "verge-hud.bat", "startup_recovery.py", "README.md",
+    "global_whitelist.py", "desktop_backend.py", "desktop_models.py", "browser_probe.py",
+    "hud.py", "hud_style.py", "hud_environment.py",
+    "install-desktop.py", "na-hud.pyw", "na-monitor.pyw", "verge-hud.bat", "startup_recovery.py", "README.md",
 )
 
 

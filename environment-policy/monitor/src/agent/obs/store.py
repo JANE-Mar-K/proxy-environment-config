@@ -192,6 +192,26 @@ class Store:
         r = c.execute("SELECT * FROM external_samples ORDER BY ts DESC LIMIT 1").fetchone()
         return dict(r) if r else None
 
+    def latest_ip_change(self, until: float) -> dict | None:
+        c = self._conn()
+        current = c.execute(
+            "SELECT ip FROM external_samples WHERE ts <= ? AND probe_ok = 1 AND ip IS NOT NULL "
+            "ORDER BY ts DESC LIMIT 1", (until,),
+        ).fetchone()
+        if current is None:
+            return None
+        previous = c.execute(
+            "SELECT ip, ts FROM external_samples WHERE ts <= ? AND probe_ok = 1 AND ip != ? "
+            "ORDER BY ts DESC LIMIT 1", (until, current["ip"]),
+        ).fetchone()
+        if previous is None:
+            return None
+        first = c.execute(
+            "SELECT ts FROM external_samples WHERE ts > ? AND ts <= ? AND probe_ok = 1 AND ip = ? "
+            "ORDER BY ts LIMIT 1", (previous["ts"], until, current["ip"]),
+        ).fetchone()
+        return {"before": previous["ip"], "after": current["ip"], "ts": first["ts"]} if first else None
+
     def latest_internal(self) -> dict | None:
         c = self._conn()
         r = c.execute("SELECT * FROM internal_samples ORDER BY ts DESC LIMIT 1").fetchone()

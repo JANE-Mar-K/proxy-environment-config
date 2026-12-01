@@ -1,0 +1,21 @@
+{
+  "verge": {
+    "url": "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/v2.5.10/Clash.Verge_2.5.10_x64-setup.exe",
+    "installFile": "Clash.Verge_2.5.10_x64-setup.exe",
+    "sha256": "929da9303b643b80ce309ab29f618e37a5562f515d1fa55ebf5b86c822504450"
+  },
+  "python": {
+    "url": "https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe",
+    "installFile": "python-3.13.17-amd64.exe",
+    "sha256": "5da012101ba2e17113a9a1cd901e9ce1441086f2b7ecb5de06ec94163899a190"
+  },
+  "node": {
+    "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip",
+    "prefix": "node-v24.23.0-win-x64",
+    "sha256": "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772"
+  },
+  "yaml": {
+    "url": "https://registry.npmjs.org/js-yaml/-/js-yaml-5.4.2.tgz",
+    "sha512": "m+aqu+LwO1O6sIopafj8HUVl5aawITwZQe/yHpMCKjaWBaA/d07B/QdMb3529REftiU+RMMHL3Vlsw3hON7vWg=="
+  }
+}
